@@ -90,6 +90,8 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         g.view.setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_UP) g.tapAt(e.x, e.y); true }
         if (!g.resume()) { message(say("Google AR could not start", "Google AR no pudo iniciar"), g.failed ?: ""); return }
         hidePhase()
+        // never again a silent blank: if the animal's drawing code would not build, say so on screen
+        ui.postDelayed({ g.shaderError?.let { message(say("Drawing error: tell CC", "Error de dibujo: avisa a CC"), it.take(120)) } }, 2500)
     }
 
     override fun onResume() { super.onResume(); gl?.let { if (hasCam() && !it.resume()) message(say("Google AR could not start", "Google AR no pudo iniciar"), it.failed ?: "") } }

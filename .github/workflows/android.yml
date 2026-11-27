@@ -21,6 +21,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # The animal's drawing code must build on phones (OpenGL ES 2.0): checked here, before any APK is made.
+      - name: Shader checks
+        run: |
+          sudo apt-get install -y -qq glslang-tools >/dev/null
+          glslangValidator -S vert app/src/main/assets/shaders/animal.vert
+          glslangValidator -S frag app/src/main/assets/shaders/animal.frag
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
