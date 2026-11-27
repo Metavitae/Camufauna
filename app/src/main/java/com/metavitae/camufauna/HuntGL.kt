@@ -259,6 +259,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
             drawAnimals(eye, haveDepth)
             if (mode == Mode.HUNT && ok) hintCheck()
+            pinCheck(eye)
         } catch (e: Exception) {
             Diary.note("frame error: ${e.javaClass.simpleName} ${e.message}")
         }
@@ -367,7 +368,10 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     private fun pickSpots(count: Int) {
         val s = session ?: return
         animals.forEach { it.anchor.detach() }; animals.clear(); nextId = 1
-        val live = spots.filter { it.trackable.trackingState != TrackingState.STOPPED }
+        // Founder test 0.4.0, round 2: 129 places kept but only 14 "live" (Google AR merges planes as it learns the room), and two
+        // Sombras pinned to merged planes were never drawn, not even at the end. Now every place counts by its room position,
+        // and every animal gets its own room pin (not one tied to a plane that can be merged away).
+        val live = spots.toList()
         if (live.isEmpty()) { ui.autoHidden(0, "nospots"); return }
         val floorY = live.map { it.pose.ty() }.sorted()[live.size / 10]
         val raised = { sp: Spot -> sp.pose.ty() - floorY > 0.25f }
@@ -390,10 +394,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             chosen.add(best.first to k); pool.remove(best.first)
         }
         for ((sp, k) in chosen) {
-            val anchor = runCatching {
-                val tr = sp.trackable
-                if (tr is Plane && tr.trackingState == TrackingState.TRACKING) tr.createAnchor(sp.pose) else s.createAnchor(sp.pose)
-            }.getOrNull() ?: continue
+            val anchor = runCatching { s.createAnchor(sp.pose) }.getOrNull() ?: continue
             val r = Math.random().toFloat()
             val an = Animal(nextId++, k, anchor, k.realM * sizeScale, blend, 9f + 6f * r, r * 9f, (Math.random() * 360).toFloat())
             animals.add(an)
@@ -469,7 +470,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         GLES20.glUniform2f(u("uC0"), camUv[0], camUv[1]); GLES20.glUniform2f(u("uC1"), camUv[2], camUv[3])
         GLES20.glUniform2f(u("uC2"), camUv[4], camUv[5]); GLES20.glUniform2f(u("uC3"), camUv[6], camUv[7])
         GLES20.glUniform3f(u("uLight"), light[0], light[1], light[2])
-        GLES20.glUniform1f(u("uDepthOn"), if (haveDepth) 1f else 0f)
+        // at the end everyone is shown where they were, even behind real things
+        GLES20.glUniform1f(u("uDepthOn"), if (haveDepth && mode != Mode.DONE) 1f else 0f)
         GLES20.glUniform1i(u("uCol"), 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTex); GLES20.glUniform1i(u("uCam"), 2)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE3); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthTex); GLES20.glUniform1i(u("uDepth"), 3)
@@ -510,6 +512,27 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
     // ------------------------------------------------------------------ hint: a glow at the screen edge toward the nearest animal
     private var hintShowing = false
+    /** the diary says when an animal's room pin stops tracking during a hunt (it is then not drawn), and where each one was at the end */
+    private var lastPinNote = 0L; private var lastModeSeen = Mode.HIDE
+    private fun pinCheck(eye: com.google.ar.core.Pose) {
+        val now = SystemClock.uptimeMillis()
+        if (mode == Mode.HUNT && now - lastPinNote > 5_000) {
+            lastPinNote = now
+            val bad = animals.filter { !it.found && it.anchor.trackingState != TrackingState.TRACKING }
+            if (bad.isNotEmpty()) Diary.note("pins not tracking: " + bad.joinToString { "#${it.id} ${it.anchor.trackingState}" })
+        }
+        if (mode == Mode.DONE && lastModeSeen == Mode.HUNT) {
+            for (an in animals) {
+                val p = an.anchor.pose
+                val sp = toScreen(floatArrayOf(p.tx(), p.ty() + an.widthM * an.kind.h / 2, p.tz()))
+                val on = sp != null && sp[0] in 0f..w.toFloat() && sp[1] in 0f..h.toFloat()
+                Diary.note("end #${an.id} ${an.kind.label}: pin ${an.anchor.trackingState} · %.1f m away · %s".format(
+                    dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz()), if (on) "on screen" else "off screen"))
+            }
+        }
+        lastModeSeen = mode
+    }
+
     private fun hintCheck() {
         val now = SystemClock.uptimeMillis()
         val quiet = now - max(huntStartedAt + 15_000, lastFindAt)   // first hint after 45 s, then every 25 s with no find
