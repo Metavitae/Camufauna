@@ -35,7 +35,7 @@ ext = v.max(0) - v.min(0)
 up = 1                                                     # Hunyuan models stand on y
 long_ax = 0 if ext[0] > ext[2] else 2
 def place(v, sign):
-    x = v[:, long_ax] * sign; z = v[:, 2 - long_ax] * (sign if long_ax == 2 else -sign)
+    x = v[:, long_ax] * sign; z = v[:, 2 - long_ax] * (-sign if long_ax == 2 else sign)   # a turn, never a mirror (a mirror turns the body inside out)
     P = np.stack([x, v[:, up], z], 1)
     P -= [(P[:, 0].max() + P[:, 0].min()) / 2, P[:, 1].min(), (P[:, 2].max() + P[:, 2].min()) / 2]
     return P / (P[:, 0].max() - P[:, 0].min())
@@ -62,6 +62,11 @@ if len(f) > FACES:
     P, f = fast_simplification.simplify(P.astype(np.float32), f.astype(np.int32), target_reduction=1 - FACES / len(f))
 mm = trimesh.Trimesh(P, f, process=True)
 mm.fix_normals()
+# founder test 0.5.0 ("still black and patchy"): the bodies came out inside out (only ~13% of triangles faced outward),
+# so the phone drew their insides and the ink outline covered them. Check outward-ness against the body's centre; flip if needed.
+_c = mm.vertices.mean(0); _out = np.mean(np.sum(mm.face_normals * (mm.triangles_center - _c), 1) > 0)
+if _out < 0.5: mm.invert()
+print(f"{name}: triangles facing outward {max(_out, 1 - _out) * 100:.0f}%")
 P, f = mm.vertices, mm.faces
 # smooth surface directions (normals) from a softened copy: the shading and outline then follow the body's real shape,
 # not every tiny bump of the 90,000 triangles (founder test 0.4.0: "patchy, not defined enough")

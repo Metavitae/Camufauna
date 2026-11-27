@@ -26,7 +26,7 @@ m.update_faces(m.unique_faces()); m.update_faces(m.nondegenerate_faces()); m.rem
 v, f = m.vertices.copy(), m.faces.copy()
 ext = v.max(0) - v.min(0); long_ax = 0 if ext[0] > ext[2] else 2
 def place(sign):
-    P = np.stack([v[:, long_ax] * sign, v[:, 1], v[:, 2 - long_ax] * (sign if long_ax == 2 else -sign)], 1)
+    P = np.stack([v[:, long_ax] * sign, v[:, 1], v[:, 2 - long_ax] * (-sign if long_ax == 2 else sign)], 1)   # a turn, never a mirror
     P -= [(P[:, 0].max() + P[:, 0].min()) / 2, P[:, 1].min(), (P[:, 2].max() + P[:, 2].min()) / 2]
     return P / (P[:, 0].max() - P[:, 0].min())
 def iou(P):
@@ -40,6 +40,11 @@ low = (P[f][:, :, 1] < 0.015).all(1); f = f[~low]
 if len(f) > FACES:
     P, f = fast_simplification.simplify(P.astype(np.float32), f.astype(np.int32), target_reduction=1 - FACES / len(f))
 mm = trimesh.Trimesh(P, f, process=True); mm.remove_unreferenced_vertices(); mm.fix_normals()
+# founder test 0.5.0 ("still black and patchy"): the bodies came out inside out (only ~13% of triangles faced outward),
+# so the phone drew their insides and the ink outline covered them. Check outward-ness against the body's centre; flip if needed.
+_c = mm.vertices.mean(0); _out = np.mean(np.sum(mm.face_normals * (mm.triangles_center - _c), 1) > 0)
+if _out < 0.5: mm.invert()
+print(f"{name}: triangles facing outward {max(_out, 1 - _out) * 100:.0f}%")
 mm.vertices -= [0, mm.vertices[:, 1].min(), 0]
 os.makedirs(out, exist_ok=True); mm.export(os.path.join(out, name + ".glb"))
 

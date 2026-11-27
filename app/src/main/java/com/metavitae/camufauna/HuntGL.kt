@@ -379,7 +379,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             while (pl.subsumedBy != null) pl = pl.subsumedBy!!
             if (pl.trackingState == TrackingState.STOPPED) return@mapNotNull null
             val pose = com.google.ar.core.Pose.makeTranslation(sp.pose.tx(), pl.centerPose.ty(), sp.pose.tz())
-            if (!pl.isPoseInPolygon(pose)) return@mapNotNull null
+            // (no "still inside the plane's outline" check: it cut 46 places to 1 in the founder's test; the plane's height is what matters)
             Spot(pose, pl, sp.kind)
         }
         if (live.isEmpty()) { ui.autoHidden(0, "nospots"); return }
