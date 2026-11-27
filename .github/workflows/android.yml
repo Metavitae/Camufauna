@@ -27,6 +27,8 @@ jobs:
           sudo apt-get install -y -qq glslang-tools >/dev/null
           glslangValidator -S vert app/src/main/assets/shaders/animal.vert
           glslangValidator -S frag app/src/main/assets/shaders/animal.frag
+          glslangValidator -S vert app/src/main/assets/shaders/shadow.vert
+          glslangValidator -S frag app/src/main/assets/shaders/shadow.frag
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
