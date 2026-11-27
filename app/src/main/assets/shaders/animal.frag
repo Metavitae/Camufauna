@@ -17,7 +17,9 @@ void main(){
   if (uDepthOn > 0.5) {
     vec2 depthRA = texture2D(uDepth, cu).ra;
     float realM = dot(depthRA, vec2(255.0, 65280.0)) / 1000.0;
-    if (realM > 0.05) vis = clamp((realM - vDepth) / 0.08 + 0.5, 0.0, 1.0);
+    // founder test b7: "like a phantom, half of it then the whole thing": the room's depth gets noisy past ~2 m and switched
+    // parts of the animal off. Now it hides only where something real is clearly in front (more than ~25 cm), with a soft edge.
+    if (realM > 0.05) vis = clamp((realM - vDepth + 0.25) / 0.15, 0.0, 1.0);
   }
   // 1 · the ink outline: one clean, even line around the body (it always stays, even at "lines only")
   if (uOutline > 0.0) {
