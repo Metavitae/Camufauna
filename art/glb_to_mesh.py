@@ -62,7 +62,11 @@ if len(f) > FACES:
     P, f = fast_simplification.simplify(P.astype(np.float32), f.astype(np.int32), target_reduction=1 - FACES / len(f))
 mm = trimesh.Trimesh(P, f, process=True)
 mm.fix_normals()
-P, f, N = mm.vertices, mm.faces, mm.vertex_normals
+P, f = mm.vertices, mm.faces
+# smooth surface directions (normals) from a softened copy: the shading and outline then follow the body's real shape,
+# not every tiny bump of the 90,000 triangles (founder test 0.4.0: "patchy, not defined enough")
+soft = mm.copy(); trimesh.smoothing.filter_taubin(soft, lamb=0.5, nu=-0.53, iterations=25)
+N = soft.vertex_normals
 data = np.concatenate([P[f].reshape(-1, 3), N[f].reshape(-1, 3)], 1).astype("<f4")
 data.tofile(os.path.join(OUTD, name + ".mesh"))
 

@@ -351,8 +351,10 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             val x = w * (0.15f + 0.7f * gx / 3f); val y = h * (0.15f + 0.7f * gy / 5f)
             val hit = surfaceHit(frame.hitTest(x, y)) ?: continue
             val p = hit.hitPose
-            val up = p.yAxis[1] > 0.8f && (hit.trackable !is Plane || (hit.trackable as Plane).type == Plane.Type.HORIZONTAL_UPWARD_FACING)
-            if (!up) continue
+            // only real measured surfaces (founder test 0.4.0: animals slid when the camera moved = pinned to loose depth
+            // guesses, a little in the air or at the wrong distance). A plane at least about 30 x 30 cm, facing up.
+            val pl = hit.trackable as? Plane ?: continue
+            if (pl.type != Plane.Type.HORIZONTAL_UPWARD_FACING || pl.extentX * pl.extentZ < 0.09f) continue
             val d = dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz())
             if (d < 0.7f || d > 5f) continue
             if (spots.any { dist(it.pose.tx() - p.tx(), it.pose.ty() - p.ty(), it.pose.tz() - p.tz()) < 0.3f }) continue
@@ -371,7 +373,15 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // Founder test 0.4.0, round 2: 129 places kept but only 14 "live" (Google AR merges planes as it learns the room), and two
         // Sombras pinned to merged planes were never drawn, not even at the end. Now every place counts by its room position,
         // and every animal gets its own room pin (not one tied to a plane that can be merged away).
-        val live = spots.toList()
+        // each place follows its plane as Google AR learns the room: into the plane that swallowed it, at that plane's height now
+        val live = spots.mapNotNull { sp ->
+            var pl = sp.trackable as? Plane ?: return@mapNotNull null
+            while (pl.subsumedBy != null) pl = pl.subsumedBy!!
+            if (pl.trackingState == TrackingState.STOPPED) return@mapNotNull null
+            val pose = com.google.ar.core.Pose.makeTranslation(sp.pose.tx(), pl.centerPose.ty(), sp.pose.tz())
+            if (!pl.isPoseInPolygon(pose)) return@mapNotNull null
+            Spot(pose, pl, sp.kind)
+        }
         if (live.isEmpty()) { ui.autoHidden(0, "nospots"); return }
         val floorY = live.map { it.pose.ty() }.sorted()[live.size / 10]
         val raised = { sp: Spot -> sp.pose.ty() - floorY > 0.25f }
@@ -496,6 +506,11 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             GLES20.glUniform1f(u("uBlend"), if (an.found) 0f else an.blend)
             GLES20.glUniform1f(u("uShine"), if (mode == Mode.HUNT && !an.found) tell(t, an) else 0f)
             GLES20.glUniform1f(u("uAlpha"), 1f)
+            // a · the ink outline: the body pushed out about 6 mm and drawn from behind = one clean, even line around it
+            GLES20.glCullFace(GLES20.GL_FRONT); GLES20.glUniform1f(u("uOutline"), 0.006f / an.widthM)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, k.verts)
+            // b · the body itself
+            GLES20.glCullFace(GLES20.GL_BACK); GLES20.glUniform1f(u("uOutline"), 0f)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, k.verts)
           }
         }

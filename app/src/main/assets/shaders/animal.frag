@@ -3,7 +3,7 @@ precision mediump float;
 varying vec3 vP; varying vec3 vNm; varying vec4 vClip; varying float vDepth; varying vec3 vN; varying vec3 vToEye;
 uniform sampler2D uCol; uniform samplerExternalOES uCam; uniform sampler2D uDepth;
 uniform vec2 uC0; uniform vec2 uC1; uniform vec2 uC2; uniform vec2 uC3;
-uniform float uBlend; uniform float uDepthOn; uniform float uShine; uniform float uAlpha;
+uniform float uBlend; uniform float uDepthOn; uniform float uShine; uniform float uAlpha; uniform float uOutline;
 uniform vec3 uLight;
 // the sheet's three views (0..1 boxes: x0 y0 x1 y1) and the body's height and width (its length is 1)
 uniform vec4 uSide; uniform vec4 uFront; uniform vec4 uBack; uniform float uH; uniform float uW;
@@ -11,22 +11,6 @@ uniform vec3 uEyeA; uniform vec3 uEyeB;
 vec2 camUv(vec2 ndc){ vec2 s = ndc * 0.5 + 0.5; return mix(mix(uC0, uC1, s.x), mix(uC2, uC3, s.x), s.y); }
 vec2 inBox(vec4 b, float u, float v){ return vec2(mix(b.x, b.z, clamp(u, 0.0, 1.0)), mix(b.y, b.w, clamp(v, 0.0, 1.0))); }
 void main(){
-  // paint from the sheet like Six Suns GP's ships: flanks from the side view, face from the front, rump from the back
-  float vv = 1.0 - vP.y / uH;
-  vec3 s = texture2D(uCol, inBox(uSide, vP.x + 0.5, vv)).rgb;
-  vec3 f = texture2D(uCol, inBox(uFront, vP.z / uW + 0.5, vv)).rgb;
-  vec3 b = texture2D(uCol, inBox(uBack, 0.5 - vP.z / uW, vv)).rgb;
-  vec3 m = normalize(vNm);
-  float ws = m.z * m.z + 0.6 * m.y * m.y; float wf = max(-m.x, 0.0); wf *= wf; float wb = max(m.x, 0.0); wb *= wb;
-  vec3 own = (s * ws + f * wf + b * wb) / (ws + wf + wb + 0.0001);
-  float lum = dot(own, vec3(0.3, 0.59, 0.11));
-  float la = (1.0 - smoothstep(0.12, 0.26, lum)) * 0.85;                     // the drawing's own ink
-  vec3 N = normalize(vN); vec3 V = normalize(vToEye);
-  // ink contour where the body turns away (clean outline), hatching in its shade
-  float edge = 1.0 - smoothstep(0.1, 0.26, abs(dot(N, V)));
-  float lit = clamp(dot(N, normalize(vec3(0.25, 0.9, 0.35))) * 0.5 + 0.5, 0.0, 1.0);
-  float hatch = (1.0 - smoothstep(0.25, 0.5, lit)) * step(0.62, fract((gl_FragCoord.x + gl_FragCoord.y) / 5.0));
-  float ink = max(la, max(edge, hatch * 0.5));
   vec2 cu = camUv(vClip.xy / vClip.w);
   // hidden behind real things: Google AR's depth of the room at this point
   float vis = 1.0;
@@ -35,13 +19,34 @@ void main(){
     float realM = dot(depthRA, vec2(255.0, 65280.0)) / 1000.0;
     if (realM > 0.05) vis = clamp((realM - vDepth) / 0.08 + 0.5, 0.0, 1.0);
   }
+  // 1 · the ink outline: one clean, even line around the body (it always stays, even at "lines only")
+  if (uOutline > 0.0) {
+    if (vis < 0.02) discard;
+    gl_FragColor = vec4(0.05, 0.04, 0.05, vis * uAlpha);
+    return;
+  }
+  // 2 · the body, painted from the sheet like Six Suns GP's ships: each part takes ONE view (flank = side, face = front,
+  // rump = back), with only a narrow blend where they meet, so the drawing stays sharp (founder: "patchy, not defined enough")
+  float vv = 1.0 - vP.y / uH;
+  vec3 s = texture2D(uCol, inBox(uSide, vP.x + 0.5, vv)).rgb;
+  vec3 f = texture2D(uCol, inBox(uFront, vP.z / uW + 0.5, vv)).rgb;
+  vec3 b = texture2D(uCol, inBox(uBack, 0.5 - vP.z / uW, vv)).rgb;
+  vec3 m = normalize(vNm);
+  float ws = pow(abs(m.z) + 0.35 * abs(m.y), 6.0); float wf = pow(max(-m.x, 0.0), 6.0); float wb = pow(max(m.x, 0.0), 6.0);
+  vec3 own = (s * ws + f * wf + b * wb) / (ws + wf + wb + 0.00001);
+  float lum = dot(own, vec3(0.3, 0.59, 0.11));
+  vec3 N = normalize(vN);
+  // soft light from above: real volume without darkening the drawing much
+  float lit = clamp(dot(N, normalize(vec3(0.25, 0.9, 0.35))) * 0.5 + 0.5, 0.0, 1.0);
   // the colours it borrows: the room around this point, blurred
   vec3 bg = vec3(0.0);
   for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) bg += texture2D(uCam, cu + vec2(float(i), float(j)) * 0.03).rgb;
   bg /= 9.0;
-  vec3 fill = mix(own * (0.62 + 0.55 * lit), bg * (0.6 + 0.8 * lum), clamp(uBlend * 1.15, 0.0, 1.0));
+  vec3 fill = mix(own * (0.78 + 0.32 * lit), bg * (0.6 + 0.8 * lum), clamp(uBlend * 1.15, 0.0, 1.0));
   fill *= uLight;
+  // "lines only" (hardest): the body fades away, the drawing's own dark lines and the outline stay
   float fade = uBlend < 0.85 ? 1.0 : max(0.0, 1.0 - (uBlend - 0.85) / 0.15);
+  float ink = (1.0 - smoothstep(0.08, 0.16, lum)) * (1.0 - fade);
   vec3 rgb = mix(fill, vec3(0.05, 0.04, 0.05), ink);
   float outA = max(fade, ink);
   // the tell: eye-shine
