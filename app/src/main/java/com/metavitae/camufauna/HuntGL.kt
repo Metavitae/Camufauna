@@ -389,19 +389,31 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         val cast = (KINDS.indices.toList() + List(count) { (Math.random() * KINDS.size).toInt() }).take(count).shuffled().map { KINDS[it] }
         val chosen = ArrayList<Pair<Spot, Kind>>()
         val pool = live.shuffled().toMutableList()
-        for (k in cast) {
-            if (pool.isEmpty()) break
+        // Founder test 0.5.0 (asked 5, got 2 then 3): a 2 m tapir needed 2.4 m from another tapir and the room had no such space,
+        // and a kind that did not fit was simply dropped. Now big animals keep a fairer distance, and when one does not fit,
+        // a smaller animal takes its place, so the round gets the number asked for whenever the room has places.
+        fun bestSpot(k: Kind): Pair<Spot, Float>? {
             val len = k.realM * sizeScale
             val needRaised = !k.floorOnly && chosen.count { raised(it.first) } < count / 2 && pool.any(raised)
-            val best = pool.filter { !k.floorOnly || !raised(it) }.map { sp ->
-                // far enough from the others: at least 1 m, or the two animals' half-lengths
-                val tooNear = chosen.any { (c, ck) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) < max(1f, (len + ck.realM * sizeScale) * 0.6f) }
+            return pool.filter { !k.floorOnly || !raised(it) }.map { sp ->
+                // far enough from the others: at least 1 m, or 40% of the two animals' lengths together
+                val tooNear = chosen.any { (c, ck) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) < max(1f, (len + ck.realM * sizeScale) * 0.4f) }
                 val near = chosen.minOfOrNull { (c, _) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) } ?: 3f
                 val score = near * (0.7f + 0.6f * Math.random().toFloat()) + if (needRaised && raised(sp)) 1.5f else 0f
                 sp to (if (tooNear) -1f else score)
-            }.maxByOrNull { it.second } ?: continue
-            if (best.second < 0f) { Diary.note("no room for ${k.label} at %.2f m".format(len)); continue }
-            chosen.add(best.first to k); pool.remove(best.first)
+            }.filter { it.second >= 0f }.maxByOrNull { it.second }
+        }
+        for (want in cast) {
+            if (pool.isEmpty()) break
+            // the animal asked for first, then the others from smallest to biggest
+            val tryKinds = listOf(want) + KINDS.filter { it != want }.sortedBy { it.realM }
+            var placed = false
+            for (k in tryKinds) {
+                val best = bestSpot(k) ?: continue
+                if (k != want) Diary.note("no room for ${want.label} at %.2f m: ${k.label} instead".format(want.realM * sizeScale))
+                chosen.add(best.first to k); pool.remove(best.first); placed = true; break
+            }
+            if (!placed) Diary.note("no room left for any animal")
         }
         for ((sp, k) in chosen) {
             val anchor = runCatching { s.createAnchor(sp.pose) }.getOrNull() ?: continue
