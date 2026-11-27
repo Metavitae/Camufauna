@@ -32,7 +32,7 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /** A hidden animal: pinned to the room at its feet, standing upright, always turned to the phone. */
-class Animal(val id: Int, val anchor: Anchor, val widthM: Float, val blend: Float, val period: Float, val phase: Float) {
+class Animal(val id: Int, val anchor: Anchor, @Volatile var widthM: Float, val blend: Float, val period: Float, val phase: Float) {
     @Volatile var found = false
 }
 
@@ -74,7 +74,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     @Volatile var shaderError: String? = null
 
     @Volatile var mode = Mode.HIDE
+    /** one size for every Sombra: changing it resizes the hidden ones too, live (founder test Nov 27: he hid 5, then pressed − expecting them to shrink) */
     @Volatile var widthM = 1.1f
+        set(v) { field = v; animals.forEach { it.widthM = v } }
     @Volatile var blend = 0f
     @Volatile private var tap: FloatArray? = null
     @Volatile private var clearAsked = false

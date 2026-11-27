@@ -125,6 +125,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         val g = gl ?: return
         g.widthM = m.coerceIn(0.1f, 6f); prefs.edit().putFloat("widthM", g.widthM).apply()
         bar.findViewWithTag<TextView>("size")?.text = sizeText(g.widthM)
+        if (g.animals.isNotEmpty()) Diary.note("size changed to %.2f m for all %d hidden".format(g.widthM, g.animals.size))
     }
     private fun sizeText(m: Float): String {
         val len = if (m < 1f) "${(m * 100).toInt()} cm" else String.format(Locale.US, "%.1f m", m)
