@@ -40,8 +40,10 @@ class Kind(val name: String, val label: String, val realM: Float, val floorOnly:
 }
 
 /** A hidden animal: a 3D body pinned to the room at its feet, turned to [yawDeg] (it stays put: walk around it). widthM = its length in metres. */
-class Animal(val id: Int, val kind: Kind, val anchor: Anchor, @Volatile var widthM: Float, val blend: Float, val period: Float, val phase: Float, val yawDeg: Float) {
+class Animal(val id: Int, val kind: Kind, @Volatile var anchor: Anchor, @Volatile var widthM: Float, val blend: Float, val period: Float, val phase: Float, val yawDeg: Float) {
     @Volatile var found = false
+    /** when its pin went on hold (0 = tracking) */
+    var pausedSince = 0L
 }
 
 /**
@@ -545,6 +547,19 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     private var lastPinNote = 0L; private var lastModeSeen = Mode.HIDE
     private fun pinCheck(eye: com.google.ar.core.Pose) {
         val now = SystemClock.uptimeMillis()
+        // founder test b7: after a one-second tracking slip, two pins stayed on hold for the rest of the round and those animals
+        // vanished. A pin on hold for 2 s while the camera tracks again is replaced by a fresh pin at its last known spot.
+        if (lastTrackOk) for (an in animals) {
+            val st = an.anchor.trackingState
+            if (st == TrackingState.TRACKING) { an.pausedSince = 0L; continue }
+            if (st == TrackingState.STOPPED) continue
+            if (an.pausedSince == 0L) { an.pausedSince = now; continue }
+            if (now - an.pausedSince > 2_000) {
+                val fresh = runCatching { session?.createAnchor(an.anchor.pose) }.getOrNull() ?: continue
+                an.anchor.detach(); an.anchor = fresh; an.pausedSince = 0L
+                Diary.note("re-pinned #${an.id} ${an.kind.label} at its last spot")
+            }
+        }
         if (mode == Mode.HUNT && now - lastPinNote > 5_000) {
             lastPinNote = now
             val bad = animals.filter { !it.found && it.anchor.trackingState != TrackingState.TRACKING }
