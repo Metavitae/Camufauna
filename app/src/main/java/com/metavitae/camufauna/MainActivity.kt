@@ -45,7 +45,8 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private val prefs by lazy { getSharedPreferences("lab", MODE_PRIVATE) }
     private val tone by lazy { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull() }
 
-    private val REAL_M = 1.1f
+    /** Sombra sitting (her sheet): about 0.8 m from chest to rump and 0.8 m tall (a jaguar sits about that high) */
+    private val REAL_M = 0.8f
     private var huntMinutes = 3
     private var huntEndsAt = 0L
     private var blendLevel = 0   // 0 easy, 1 medium, 2 hard, 3 lines only
@@ -88,7 +89,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private fun startAr() {
         if (gl != null) return
         val g = HuntGL(this, this); gl = g
-        g.widthM = prefs.getFloat("widthM", REAL_M)
+        g.widthM = prefs.getFloat("lengthM", REAL_M)
         g.blend = blendValues[blendLevel]
         solo = prefs.getBoolean("solo", true); soloCount = prefs.getInt("soloCount", 5); huntMinutes = prefs.getInt("huntMinutes", 3)
         root.addView(g.view, 0, FrameLayout.LayoutParams(-1, -1))
@@ -165,7 +166,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
 
     private fun setSize(m: Float) {
         val g = gl ?: return
-        g.widthM = m.coerceIn(0.1f, 6f); prefs.edit().putFloat("widthM", g.widthM).apply()
+        g.widthM = m.coerceIn(0.1f, 6f); prefs.edit().putFloat("lengthM", g.widthM).apply()
         bar.findViewWithTag<TextView>("size")?.text = sizeText(g.widthM)
         if (g.animals.isNotEmpty()) Diary.note("size changed to %.2f m for all %d hidden".format(g.widthM, g.animals.size))
     }

@@ -1,12 +1,10 @@
-// Sombra in 3D: her body (art/sombra_mesh.py) placed in the room; her drawing is painted on from the side (Six Suns GP way)
+// A Camufauna animal in 3D: its body (art/glb_to_mesh.py, from its three-view sheet) placed in the room.
 attribute vec3 p; attribute vec3 n;
-uniform mat4 uVP; uniform mat4 uView; uniform mat4 uModel;
-varying vec2 vUv; varying vec4 vClip; varying float vDepth; varying vec3 vN; varying vec3 vToEye;
-uniform vec3 uEyePos; uniform float uFeet;
+uniform mat4 uVP; uniform mat4 uView; uniform mat4 uModel; uniform vec3 uEyePos;
+varying vec3 vP; varying vec3 vNm; varying vec4 vClip; varying float vDepth; varying vec3 vN; varying vec3 vToEye;
 void main(){
   vec4 wp = uModel * vec4(p, 1.0);
-  // picture coordinates: x across her length, y down from the top (feet at uFeet of the picture's width)
-  vUv = vec2(p.x + 0.5, (uFeet - p.y) / 0.58);
+  vP = p; vNm = n;
   vN = normalize((uModel * vec4(n, 0.0)).xyz);
   vToEye = uEyePos - wp.xyz;
   vDepth = -(uView * wp).z;
