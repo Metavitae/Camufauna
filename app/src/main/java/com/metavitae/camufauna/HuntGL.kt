@@ -51,9 +51,17 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         fun tracking(ok: Boolean, why: String)
         /** angle of the nearest unfound animal on screen (radians, 0 = right, counter-clockwise), or null = none to show */
         fun hint(angle: Float?)
+        /** solo: how many hiding spots the scan has found so far */
+        fun scanned(spots: Int)
+        /** solo: the app hid this many (0 = it could not) */
+        fun autoHidden(count: Int, why: String)
     }
 
-    enum class Mode { HIDE, COVER, HUNT, DONE }
+    /** SCAN = solo: the player looks around the room, the app collects spots and hides the animals itself */
+    enum class Mode { HIDE, SCAN, COVER, HUNT, DONE }
+
+    /** a place an animal could stand: upward-facing, seen from where the player walked */
+    private class Spot(val pose: com.google.ar.core.Pose, val trackable: com.google.ar.core.Trackable, val kind: String)
 
     companion object {
         const val ASSET_AR = 580f / 1000f          // Sombra's picture: height / width
@@ -101,6 +109,15 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
     fun tapAt(x: Float, y: Float) { tap = floatArrayOf(x, y) }
     fun clearAll() { clearAsked = true }
+
+    // solo: spots seen while scanning (GL thread only), kept between rounds in the same room
+    private val spots = ArrayList<Spot>()
+    private var scanFrame = 0
+    @Volatile private var forgetAsked = false
+    @Volatile private var autoHideAsk = 0
+    val spotCount get() = spots.size
+    fun forgetRoom() { forgetAsked = true }
+    fun autoHide(count: Int) { autoHideAsk = count }
 
     fun resume(): Boolean {
         if (session == null) {
@@ -200,6 +217,11 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
             tap?.let { t -> tap = null; handleTap(frame, t[0], t[1], ok, eye) }
 
+            if (forgetAsked) { forgetAsked = false; spots.clear(); Diary.note("room forgotten: scan spots cleared") }
+            if (mode == Mode.SCAN && ok) collectSpots(frame, eye)
+            val ask = autoHideAsk
+            if (ask > 0) { autoHideAsk = 0; pickSpots(ask) }
+
             drawAnimals(eye, haveDepth)
             if (mode == Mode.HUNT && ok) hintCheck()
         } catch (e: Exception) {
@@ -281,6 +303,63 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         else -> "point"
     }
 
+    // ------------------------------------------------------------------ solo: the app hides them
+    /** every 6th frame, probe a 4 x 6 grid of the screen for upward surfaces 0.7-5 m away (floor, tables, shelves, sofa) */
+    private fun collectSpots(frame: Frame, eye: com.google.ar.core.Pose) {
+        if (++scanFrame % 6 != 0 || spots.size >= 400) return
+        val before = spots.size
+        for (gx in 0 until 4) for (gy in 0 until 6) {
+            val x = w * (0.15f + 0.7f * gx / 3f); val y = h * (0.15f + 0.7f * gy / 5f)
+            val hit = surfaceHit(frame.hitTest(x, y)) ?: continue
+            val p = hit.hitPose
+            val up = p.yAxis[1] > 0.8f && (hit.trackable !is Plane || (hit.trackable as Plane).type == Plane.Type.HORIZONTAL_UPWARD_FACING)
+            if (!up) continue
+            val d = dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz())
+            if (d < 0.7f || d > 5f) continue
+            if (spots.any { dist(it.pose.tx() - p.tx(), it.pose.ty() - p.ty(), it.pose.tz() - p.tz()) < 0.3f }) continue
+            spots.add(Spot(p, hit.trackable, kind(hit)))
+        }
+        if (spots.size != before) ui.scanned(spots.size)
+    }
+
+    /**
+     * Pick [count] spots far apart (at least the animal's width, never under 1 m), mixing floor and raised places,
+     * with some chance in it so two rounds in the same room are not the same.
+     */
+    private fun pickSpots(count: Int) {
+        val s = session ?: return
+        animals.forEach { it.anchor.detach() }; animals.clear(); nextId = 1
+        val live = spots.filter { it.trackable.trackingState != TrackingState.STOPPED }
+        if (live.isEmpty()) { ui.autoHidden(0, "nospots"); return }
+        val floorY = live.map { it.pose.ty() }.sorted()[live.size / 10]
+        val raised = { sp: Spot -> sp.pose.ty() - floorY > 0.25f }
+        val apart = max(1f, widthM)
+        val chosen = ArrayList<Spot>()
+        val pool = live.shuffled().toMutableList()
+        while (chosen.size < count && pool.isNotEmpty()) {
+            val needRaised = chosen.count(raised) < count / 2 && pool.any(raised)
+            val best = pool.map { sp ->
+                val near = chosen.minOfOrNull { c -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) } ?: 3f
+                val score = near * (0.7f + 0.6f * Math.random().toFloat()) + if (needRaised && raised(sp)) 1.5f else 0f
+                sp to (if (near < apart) -1f else score)
+            }.maxByOrNull { it.second } ?: break
+            if (best.second < 0f) break
+            chosen.add(best.first); pool.remove(best.first)
+        }
+        for (sp in chosen) {
+            val anchor = runCatching {
+                val tr = sp.trackable
+                if (tr is Plane && tr.trackingState == TrackingState.TRACKING) tr.createAnchor(sp.pose) else s.createAnchor(sp.pose)
+            }.getOrNull() ?: continue
+            val r = Math.random().toFloat()
+            val an = Animal(nextId++, anchor, widthM, blend, 9f + 6f * r, r * 9f)
+            animals.add(an)
+            Diary.note("app hid #${an.id}: on ${sp.kind} · %.2f m above the floor · size %.2f m · blend %.2f".format(sp.pose.ty() - floorY, widthM, blend))
+        }
+        Diary.note("app hiding: ${animals.size} of $count asked · from ${live.size} spots · at least %.1f m apart".format(apart))
+        ui.autoHidden(animals.size, if (animals.size < count) "fewspots" else "")
+    }
+
     // ------------------------------------------------------------------ drawing the animals
     /** the animal's corners in world space: bottom-left, bottom-right, top-left, top-right */
     private fun corners(an: Animal, eye: com.google.ar.core.Pose): Array<FloatArray> {
@@ -310,7 +389,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     }
 
     private fun drawAnimals(eye: com.google.ar.core.Pose, haveDepth: Boolean) {
-        if (mode == Mode.COVER) return
+        if (mode == Mode.COVER || mode == Mode.SCAN) return
         GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDepthMask(false)
         GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glUseProgram(aniProg)

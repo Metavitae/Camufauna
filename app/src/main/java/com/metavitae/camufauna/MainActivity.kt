@@ -50,6 +50,10 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private var huntEndsAt = 0L
     private var blendLevel = 0   // 0 easy, 1 medium, 2 hard, 3 lines only
     private val blendValues = floatArrayOf(0f, 0.5f, 0.82f, 1f)
+    /** solo = the app hides them (founder Nov 27: "when the app hides them itself, my hunt = any person's test") */
+    private var solo = true
+    private var soloCount = 5
+    private var lastScanShown = 0L
 
     private val askCam = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) startAr() else noCamera() }
 
@@ -86,6 +90,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         val g = HuntGL(this, this); gl = g
         g.widthM = prefs.getFloat("widthM", REAL_M)
         g.blend = blendValues[blendLevel]
+        solo = prefs.getBoolean("solo", true); soloCount = prefs.getInt("soloCount", 5); huntMinutes = prefs.getInt("huntMinutes", 3)
         root.addView(g.view, 0, FrameLayout.LayoutParams(-1, -1))
         g.view.setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_UP) g.tapAt(e.x, e.y); true }
         if (!g.resume()) { message(say("Google AR could not start", "Google AR no pudo iniciar"), g.failed ?: ""); return }
@@ -99,25 +104,62 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     override fun onDestroy() { super.onDestroy(); gl?.close(); tone?.release() }
 
     // ------------------------------------------------------------------ phases
-    private fun hidePhase() {
+    /** Solo (the app hides) or Versus (a person hides), remembered */
+    private fun modeRow() = row(
+        chip(say("Solo · app hides", "Solo · la app esconde"), solo) { solo = true; prefs.edit().putBoolean("solo", true).apply(); Diary.note("mode: solo"); hidePhase() },
+        chip(say("Versus · you hide", "Versus · tú escondes"), !solo) { solo = false; prefs.edit().putBoolean("solo", false).apply(); Diary.note("mode: versus"); hidePhase() })
+
+    private fun sizeAndBlendRows(again: () -> Unit) {
         val g = gl ?: return
-        g.mode = HuntGL.Mode.HIDE
-        cover.visibility = View.GONE
-        message(say("Hider: tap where Sombra hides", "Escondedor: toca donde se esconde Sombra"),
-            say("Move the phone slowly first so it sees the room · up to 5", "Mueve el teléfono despacio para que vea el cuarto · hasta 5"))
-        bar.removeAllViews()
         bar.addView(row(
             btn("−") { setSize(g.widthM / 1.25f) },
             label(sizeText(g.widthM), "size"),
             btn("+") { setSize(g.widthM * 1.25f) },
             btn(say("Real size", "Tamaño real")) { setSize(REAL_M) }))
         val names = listOf(say("Easy", "Fácil"), say("Medium", "Medio"), say("Hard", "Difícil"), say("Lines", "Líneas"))
-        bar.addView(row(*names.mapIndexed { i, n -> chip(n, i == blendLevel) { blendLevel = i; g.blend = blendValues[i]; hidePhase() } }.toTypedArray()))
+        bar.addView(row(*names.mapIndexed { i, n -> chip(n, i == blendLevel) { blendLevel = i; g.blend = blendValues[i]; again() } }.toTypedArray()))
+    }
+
+    private fun hidePhase() {
+        val g = gl ?: return
+        cover.visibility = View.GONE
+        if (solo) { scanPhase(); return }
+        g.mode = HuntGL.Mode.HIDE
+        message(say("Hider: tap where Sombra hides", "Escondedor: toca donde se esconde Sombra"),
+            say("Move the phone slowly first so it sees the room · up to 5", "Mueve el teléfono despacio para que vea el cuarto · hasta 5"))
+        bar.removeAllViews()
+        bar.addView(modeRow())
+        sizeAndBlendRows { hidePhase() }
         bar.addView(row(
             btn(say("Start over", "Empezar de nuevo")) { g.clearAll(); Diary.note("hider cleared all"); hidePhase() },
             btn(say("Done hiding", "Listo"), primary = true) {
                 if (g.animals.isEmpty()) { sub.text = say("Hide at least one first", "Esconde al menos uno primero"); return@btn }
                 coverPhase()
+            }))
+    }
+
+    // ------------------------------------------------------------------ solo: look around, the app hides them
+    private fun scanText(n: Int) = say("Places seen: $n · keep looking low and high", "Lugares vistos: $n · sigue mirando abajo y arriba")
+
+    private fun scanPhase() {
+        val g = gl ?: return
+        if (g.mode != HuntGL.Mode.SCAN) { g.clearAll(); Diary.note("scan started · ${g.spotCount} places kept from before") }
+        g.mode = HuntGL.Mode.SCAN; lastScanShown = 0L
+        message(say("Walk slowly and look all around the room", "Camina despacio y mira todo el cuarto"), scanText(g.spotCount))
+        bar.removeAllViews()
+        bar.addView(modeRow())
+        sizeAndBlendRows { scanPhase() }
+        bar.addView(row(
+            chip("3", soloCount == 3) { soloCount = 3; prefs.edit().putInt("soloCount", 3).apply(); scanPhase() },
+            chip("5", soloCount == 5) { soloCount = 5; prefs.edit().putInt("soloCount", 5).apply(); scanPhase() },
+            chip("3 min", huntMinutes == 3) { huntMinutes = 3; prefs.edit().putInt("huntMinutes", 3).apply(); scanPhase() },
+            chip("5 min", huntMinutes == 5) { huntMinutes = 5; prefs.edit().putInt("huntMinutes", 5).apply(); scanPhase() }))
+        bar.addView(row(
+            btn(say("New room", "Cuarto nuevo")) { g.forgetRoom(); sub.text = scanText(0); Diary.note("new room asked") },
+            btn(say("Hide them · start", "Escóndelos · empezar"), primary = true) {
+                if (g.spotCount < soloCount * 3) { sub.text = say("Look around a bit more first", "Mira un poco más alrededor primero"); return@btn }
+                sub.text = say("Hiding…", "Escondiendo…")
+                g.autoHide(soloCount)
             }))
     }
 
@@ -216,6 +258,17 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     override fun tracking(ok: Boolean, why: String) = ui.post {
         if (!ok && gl?.mode == HuntGL.Mode.HIDE) sub.text = say("Move the phone slowly so it sees the room", "Mueve el teléfono despacio para que vea el cuarto")
     }.let { }
+    override fun scanned(spots: Int) = ui.post {
+        val now = SystemClock.uptimeMillis()
+        if (gl?.mode == HuntGL.Mode.SCAN && now - lastScanShown > 700) { lastScanShown = now; sub.text = scanText(spots) }
+    }.let { }
+    override fun autoHidden(count: Int, why: String) = ui.post {
+        if (count == 0) { sub.text = say("No good places yet: look around more", "Aún no hay buenos lugares: mira más alrededor"); return@post }
+        lastScanShown = SystemClock.uptimeMillis() + 60_000   // keep the scan count off the screen during the countdown
+        Diary.note("solo: ${count} hidden by the app${if (why.isNotEmpty()) " ($why)" else ""} · blend level $blendLevel · $huntMinutes min")
+        bar.removeAllViews()
+        countdown()
+    }.let { }
     override fun hint(angle: Float?) = ui.post {
         if (angle == null) { hint.visibility = View.GONE; return@post }
         // a glowing dot at the screen edge, in the animal's direction (view y is up, screen y is down)
@@ -235,6 +288,8 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         }
         box.addView(text("Camufauna Lab", 30f, true))
         listOf(
+            say("Solo: walk around and look at the whole room. Press start: the app hides Sombra, then you hunt.", "Solo: camina y mira todo el cuarto. Toca empezar: la app esconde a Sombra y tú la buscas."),
+            say("Versus:", "Versus:"),
             say("1 · The hider walks around and taps real spots. Sombra hides there at her real size.", "1 · El escondedor camina y toca lugares reales. Sombra se esconde ahí a su tamaño real."),
             say("2 · Pass the phone. The hunter picks 3 or 5 minutes.", "2 · Pasa el teléfono. El cazador elige 3 o 5 minutos."),
             say("3 · Hunter: tap Sombra when you spot her. Watch for her eyes catching the light.", "3 · Cazador: toca a Sombra cuando la veas. Fíjate en el brillo de sus ojos.")
