@@ -1,0 +1,457 @@
+package com.metavitae.camufauna
+
+import android.app.Activity
+import android.graphics.BitmapFactory
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.GLUtils
+import android.opengl.Matrix
+import android.os.SystemClock
+import com.google.ar.core.Anchor
+import com.google.ar.core.Config
+import com.google.ar.core.Coordinates2d
+import com.google.ar.core.DepthPoint
+import com.google.ar.core.Frame
+import com.google.ar.core.HitResult
+import com.google.ar.core.LightEstimate
+import com.google.ar.core.Plane
+import com.google.ar.core.Point
+import com.google.ar.core.Session
+import com.google.ar.core.TrackingState
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.CopyOnWriteArrayList
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/** A hidden animal: pinned to the room at its feet, standing upright, always turned to the phone. */
+class Animal(val id: Int, val anchor: Anchor, val widthM: Float, val blend: Float, val period: Float, val phase: Float) {
+    @Volatile var found = false
+}
+
+/**
+ * Google AR picture with the hidden animals drawn inside it.
+ * - Hiding: a tap pins an animal at real size on the real surface under the finger.
+ * - Hunting: a tap on an animal finds it.
+ * The animals hide behind real things (Google AR depth), take the room's light, follow the blend dial,
+ * and flash their eye-shine now and then (their tell).
+ */
+class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Renderer {
+    interface Ui {
+        fun placed(count: Int, ok: Boolean, why: String)
+        fun found(id: Int, foundCount: Int)
+        fun missed()
+        fun tracking(ok: Boolean, why: String)
+        /** angle of the nearest unfound animal on screen (radians, 0 = right, counter-clockwise), or null = none to show */
+        fun hint(angle: Float?)
+    }
+
+    enum class Mode { HIDE, COVER, HUNT, DONE }
+
+    companion object {
+        const val ASSET_AR = 580f / 1000f          // Sombra's picture: height / width
+        val EYE0 = floatArrayOf(117f / 1000f, 162f / 580f)
+        val EYE1 = floatArrayOf(232f / 1000f, 160f / 580f)
+        const val MAX_ANIMALS = 5
+    }
+
+    val view: GLSurfaceView = GLSurfaceView(a).apply {
+        preserveEGLContextOnPause = true; setEGLContextClientVersion(2); setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+        setRenderer(this@HuntGL); renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+    }
+
+    private var session: Session? = null
+    var failed: String? = null; private set
+    var depthOn = false; private set
+
+    @Volatile var mode = Mode.HIDE
+    @Volatile var widthM = 1.1f
+    @Volatile var blend = 0f
+    @Volatile private var tap: FloatArray? = null
+    @Volatile private var clearAsked = false
+    val animals = CopyOnWriteArrayList<Animal>()
+    private var nextId = 1
+    var huntStartedAt = 0L
+    private var lastFindAt = 0L
+    private var lastTrackOk = true
+
+    // GL
+    private var camTex = 0; private var camProg = 0; private var aniProg = 0
+    private var colTex = 0; private var linTex = 0; private var depthTex = 0
+    private var w = 1; private var h = 1
+    @Volatile private var geoSet = false
+    private val quad: FloatBuffer = buf(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
+    private val camUvBuf: FloatBuffer = buf(FloatArray(8))
+    private val camUv = FloatArray(8)
+    private val card: FloatBuffer = buf(floatArrayOf(-0.5f, 0f, 0.5f, 0f, -0.5f, 1f, 0.5f, 1f))
+    private val viewM = FloatArray(16); private val proj = FloatArray(16); private val vp = FloatArray(16)
+    private val light = floatArrayOf(1f, 1f, 1f, 1f)
+    private var lightNoted = 0L
+
+    fun tapAt(x: Float, y: Float) { tap = floatArrayOf(x, y) }
+    fun clearAll() { clearAsked = true }
+
+    fun resume(): Boolean {
+        if (session == null) {
+            try {
+                session = Session(a).also { s ->
+                    val c = Config(s)
+                    c.focusMode = Config.FocusMode.AUTO
+                    c.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+                    c.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                    c.lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY
+                    c.instantPlacementMode = Config.InstantPlacementMode.DISABLED
+                    depthOn = s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)
+                    c.depthMode = if (depthOn) Config.DepthMode.AUTOMATIC else Config.DepthMode.DISABLED
+                    s.configure(c)
+                    Diary.note("Google AR started · depth ${if (depthOn) "ON" else "not supported"} · light: ambient intensity")
+                }
+            } catch (e: Exception) { failed = e.javaClass.simpleName; Diary.note("Google AR failed to start: $failed"); return false }
+            geoSet = false
+        }
+        try { session?.resume() } catch (e: Exception) { failed = e.javaClass.simpleName; Diary.note("Google AR failed to resume: $failed"); return false }
+        view.onResume()
+        return true
+    }
+    fun pause() { view.onPause(); session?.pause() }
+    fun close() { session?.close(); session = null }
+
+    // ------------------------------------------------------------------ GL setup
+    override fun onSurfaceCreated(g: GL10?, c: EGLConfig?) {
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        val t = IntArray(4); GLES20.glGenTextures(4, t, 0)
+        camTex = t[0]; colTex = t[1]; linTex = t[2]; depthTex = t[3]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTex)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        loadPicture(colTex, "sombra-colour.webp"); loadPicture(linTex, "sombra-lines.webp")
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthTex)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+        camProg = program(
+            "attribute vec2 p; attribute vec2 t; varying vec2 v; void main(){ v=t; gl_Position=vec4(p,0.0,1.0); }",
+            "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 v; uniform samplerExternalOES s; void main(){ gl_FragColor=vec4(texture2D(s,v).rgb,1.0); }")
+        aniProg = program(ANI_VS, ANI_FS)
+    }
+
+    private fun loadPicture(tex: Int, name: String) {
+        val bmp = a.assets.open(name).use { BitmapFactory.decodeStream(it) }
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
+        bmp.recycle()
+    }
+
+    override fun onSurfaceChanged(g: GL10?, width: Int, height: Int) {
+        w = width; h = height; GLES20.glViewport(0, 0, w, h); geoSet = false
+    }
+
+    // ------------------------------------------------------------------ every frame
+    override fun onDrawFrame(g: GL10?) {
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        val s = session ?: return
+        try {
+            if (!geoSet) { @Suppress("DEPRECATION") s.setDisplayGeometry(a.windowManager.defaultDisplay.rotation, w, h); geoSet = true }
+            s.setCameraTextureName(camTex)
+            val frame = s.update()
+            if (frame.hasDisplayGeometryChanged()) {
+                quad.position(0); camUvBuf.position(0)
+                frame.transformCoordinates2d(Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, quad, Coordinates2d.TEXTURE_NORMALIZED, camUvBuf)
+                camUvBuf.position(0); camUvBuf.get(camUv); camUvBuf.position(0)
+            }
+            if (frame.timestamp == 0L) return
+            drawCamera()
+            val cam = frame.camera
+
+            if (clearAsked) { clearAsked = false; animals.forEach { it.anchor.detach() }; animals.clear(); nextId = 1 }
+
+            val ok = cam.trackingState == TrackingState.TRACKING
+            if (ok != lastTrackOk) {
+                lastTrackOk = ok
+                val why = if (ok) "" else cam.trackingFailureReason.name
+                Diary.note(if (ok) "tracking back" else "tracking lost: $why")
+                ui.tracking(ok, why)
+            }
+
+            readLight(frame)
+            val haveDepth = depthOn && uploadDepth(frame)
+
+            cam.getViewMatrix(viewM, 0); cam.getProjectionMatrix(proj, 0, 0.05f, 60f)
+            Matrix.multiplyMM(vp, 0, proj, 0, viewM, 0)
+            val eye = cam.pose
+
+            tap?.let { t -> tap = null; handleTap(frame, t[0], t[1], ok, eye) }
+
+            drawAnimals(eye, haveDepth)
+            if (mode == Mode.HUNT && ok) hintCheck()
+        } catch (e: Exception) {
+            Diary.note("frame error: ${e.javaClass.simpleName} ${e.message}")
+        }
+    }
+
+    private fun readLight(frame: Frame) {
+        val le = frame.lightEstimate
+        if (le.state == LightEstimate.State.VALID) {
+            val cc = FloatArray(4); le.getColorCorrection(cc, 0)
+            val k = (cc[3] / 0.45f).coerceIn(0.35f, 1.2f)
+            // ease toward the new light so the animal does not flicker
+            for (i in 0..2) light[i] += ((cc[i] * k).coerceIn(0.2f, 1.4f) - light[i]) * 0.1f
+            val now = SystemClock.uptimeMillis()
+            if (now - lightNoted > 15_000) { lightNoted = now; Diary.note("room light: r %.2f g %.2f b %.2f · intensity %.2f".format(cc[0], cc[1], cc[2], cc[3])) }
+        }
+    }
+
+    private fun uploadDepth(frame: Frame): Boolean {
+        return try {
+            frame.acquireDepthImage16Bits().use { img ->
+                val p = img.planes[0]
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthTex)
+                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE_ALPHA, img.width, img.height, 0,
+                    GLES20.GL_LUMINANCE_ALPHA, GLES20.GL_UNSIGNED_BYTE, p.buffer)
+            }
+            true
+        } catch (e: Exception) { false }   // no depth yet (first second, or too dark)
+    }
+
+    // ------------------------------------------------------------------ taps
+    private fun handleTap(frame: Frame, x: Float, y: Float, ok: Boolean, eye: com.google.ar.core.Pose) {
+        when (mode) {
+            Mode.HIDE -> {
+                if (animals.size >= MAX_ANIMALS) { ui.placed(animals.size, false, "full"); return }
+                if (!ok) { ui.placed(animals.size, false, "tracking"); return }
+                val hit = surfaceHit(frame.hitTest(x, y))
+                if (hit == null) { ui.placed(animals.size, false, "nosurface"); Diary.note("hide tap: no surface at %.0f,%.0f".format(x, y)); return }
+                val anchor = runCatching { session?.createAnchor(hit.hitPose) }.getOrNull()
+                if (anchor == null) { ui.placed(animals.size, false, "anchor"); return }
+                val r = Math.random().toFloat()
+                val an = Animal(nextId++, anchor, widthM, blend, 9f + 6f * r, r * 9f)
+                animals.add(an)
+                val p = hit.hitPose
+                val dist = dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz())
+                Diary.note("hidden #${an.id}: on ${kind(hit)} · %.2f m away · height %.2f m vs phone · size %.2f m · blend %.2f".format(dist, p.ty() - eye.ty(), widthM, blend))
+                ui.placed(animals.size, true, kind(hit))
+            }
+            Mode.HUNT -> {
+                val hitAn = animals.filter { !it.found && it.anchor.trackingState == TrackingState.TRACKING }
+                    .firstOrNull { tapInside(it, x, y, eye) }
+                if (hitAn != null) {
+                    hitAn.found = true
+                    lastFindAt = SystemClock.uptimeMillis()
+                    val n = animals.count { it.found }
+                    Diary.note("found #${hitAn.id} at %.1f s · %d of %d".format((lastFindAt - huntStartedAt) / 1000f, n, animals.size))
+                    ui.found(hitAn.id, n)
+                } else {
+                    Diary.note("hunt tap: nothing there (%.0f,%.0f)".format(x, y)); ui.missed()
+                }
+            }
+            else -> {}
+        }
+    }
+
+    /** a real surface under the finger: a measured plane, a depth point, or a point with a known surface */
+    private fun surfaceHit(hits: List<HitResult>): HitResult? = hits.firstOrNull { r ->
+        when (val tr = r.trackable) {
+            is Plane -> tr.trackingState == TrackingState.TRACKING && tr.isPoseInPolygon(r.hitPose)
+            is DepthPoint -> tr.trackingState == TrackingState.TRACKING
+            is Point -> tr.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL
+            else -> false
+        }
+    }
+    private fun kind(r: HitResult): String = when (val tr = r.trackable) {
+        is Plane -> when (tr.type) { Plane.Type.HORIZONTAL_UPWARD_FACING -> "floor/table"; Plane.Type.VERTICAL -> "wall"; else -> "ceiling" }
+        is DepthPoint -> "depth point"
+        else -> "point"
+    }
+
+    // ------------------------------------------------------------------ drawing the animals
+    /** the animal's corners in world space: bottom-left, bottom-right, top-left, top-right */
+    private fun corners(an: Animal, eye: com.google.ar.core.Pose): Array<FloatArray> {
+        val p = an.anchor.pose
+        var rx = eye.tz() - p.tz(); var rz = -(eye.tx() - p.tx())
+        val l = sqrt(rx * rx + rz * rz).coerceAtLeast(1e-4f); rx /= l; rz /= l
+        val hw = an.widthM / 2; val ht = an.widthM * ASSET_AR
+        return arrayOf(
+            floatArrayOf(p.tx() - rx * hw, p.ty(), p.tz() - rz * hw),
+            floatArrayOf(p.tx() + rx * hw, p.ty(), p.tz() + rz * hw),
+            floatArrayOf(p.tx() - rx * hw, p.ty() + ht, p.tz() - rz * hw),
+            floatArrayOf(p.tx() + rx * hw, p.ty() + ht, p.tz() + rz * hw))
+    }
+
+    private fun toScreen(v: FloatArray): FloatArray? {
+        val r = FloatArray(4); Matrix.multiplyMV(r, 0, vp, 0, floatArrayOf(v[0], v[1], v[2], 1f), 0)
+        if (r[3] <= 0.01f) return null
+        return floatArrayOf((r[0] / r[3] + 1f) / 2f * w, (1f - r[1] / r[3]) / 2f * h)
+    }
+
+    private fun tapInside(an: Animal, x: Float, y: Float, eye: com.google.ar.core.Pose): Boolean {
+        val pts = corners(an, eye).map { toScreen(it) ?: return false }
+        val minX = pts.minOf { it[0] }; val maxX = pts.maxOf { it[0] }
+        val minY = pts.minOf { it[1] }; val maxY = pts.maxOf { it[1] }
+        val mx = (maxX - minX) * 0.12f + 24f; val my = (maxY - minY) * 0.12f + 24f
+        return x in (minX - mx)..(maxX + mx) && y in (minY - my)..(maxY + my)
+    }
+
+    private fun drawAnimals(eye: com.google.ar.core.Pose, haveDepth: Boolean) {
+        if (mode == Mode.COVER) return
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDepthMask(false)
+        GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glUseProgram(aniProg)
+        val u = { n: String -> GLES20.glGetUniformLocation(aniProg, n) }
+        GLES20.glUniformMatrix4fv(u("uVP"), 1, false, vp, 0)
+        GLES20.glUniformMatrix4fv(u("uView"), 1, false, viewM, 0)
+        GLES20.glUniform2f(u("uC0"), camUv[0], camUv[1]); GLES20.glUniform2f(u("uC1"), camUv[2], camUv[3])
+        GLES20.glUniform2f(u("uC2"), camUv[4], camUv[5]); GLES20.glUniform2f(u("uC3"), camUv[6], camUv[7])
+        GLES20.glUniform3f(u("uLight"), light[0], light[1], light[2])
+        GLES20.glUniform1f(u("uDepthOn"), if (haveDepth) 1f else 0f)
+        GLES20.glUniform2f(u("uEye0"), EYE0[0], EYE0[1]); GLES20.glUniform2f(u("uEye1"), EYE1[0], EYE1[1])
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, colTex); GLES20.glUniform1i(u("uCol"), 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, linTex); GLES20.glUniform1i(u("uLin"), 1)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTex); GLES20.glUniform1i(u("uCam"), 2)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE3); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthTex); GLES20.glUniform1i(u("uDepth"), 3)
+        val aq = GLES20.glGetAttribLocation(aniProg, "q")
+        card.position(0); GLES20.glVertexAttribPointer(aq, 2, GLES20.GL_FLOAT, false, 0, card); GLES20.glEnableVertexAttribArray(aq)
+
+        val t = (SystemClock.uptimeMillis() - huntStartedAt) / 1000f
+        for (an in animals) {
+            if (an.anchor.trackingState != TrackingState.TRACKING) continue
+            val c = corners(an, eye)
+            GLES20.glUniform3f(u("uBL"), c[0][0], c[0][1], c[0][2])
+            GLES20.glUniform3f(u("uRight"), c[1][0] - c[0][0], c[1][1] - c[0][1], c[1][2] - c[0][2])
+            GLES20.glUniform3f(u("uUp"), c[2][0] - c[0][0], c[2][1] - c[0][1], c[2][2] - c[0][2])
+            // found animals show in full colour; hiding shows what the hunter will get
+            GLES20.glUniform1f(u("uBlend"), if (an.found) 0f else an.blend)
+            GLES20.glUniform1f(u("uShine"), if (mode == Mode.HUNT && !an.found) tell(t, an) else 0f)
+            GLES20.glUniform1f(u("uAlpha"), 1f)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        }
+        GLES20.glDisableVertexAttribArray(aq)
+        GLES20.glDisable(GLES20.GL_BLEND); GLES20.glDepthMask(true)
+    }
+
+    /** eye-shine pulse: about 0.7 s, every 9-15 s per animal */
+    private fun tell(t: Float, an: Animal): Float {
+        val x = ((t + an.phase) % an.period)
+        return if (x < 0.7f) (1f - abs(x / 0.35f - 1f)).coerceIn(0f, 1f) else 0f
+    }
+
+    // ------------------------------------------------------------------ hint: a glow at the screen edge toward the nearest animal
+    private var hintShowing = false
+    private fun hintCheck() {
+        val now = SystemClock.uptimeMillis()
+        val quiet = now - max(huntStartedAt + 15_000, lastFindAt)   // first hint after 45 s, then every 25 s with no find
+        val show = quiet > 30_000 && (quiet % 25_000) < 2_500
+        val target = if (show) animals.filter { !it.found }.minByOrNull { an ->
+            val p = an.anchor.pose; val e = viewM
+            // distance from the view direction
+            val vx = e[0] * p.tx() + e[4] * p.ty() + e[8] * p.tz() + e[12]
+            val vy = e[1] * p.tx() + e[5] * p.ty() + e[9] * p.tz() + e[13]
+            vx * vx + vy * vy
+        } else null
+        if (target == null) { if (hintShowing) { hintShowing = false; ui.hint(null) }; return }
+        val p = target.anchor.pose; val e = viewM
+        val vx = e[0] * p.tx() + e[4] * p.ty() + e[8] * p.tz() + e[12]
+        val vy = e[1] * p.tx() + e[5] * p.ty() + e[9] * p.tz() + e[13]
+        val vz = e[2] * p.tx() + e[6] * p.ty() + e[10] * p.tz() + e[14]
+        // in front and on screen: no hint needed
+        val sp = toScreen(floatArrayOf(p.tx(), p.ty(), p.tz()))
+        if (vz < 0 && sp != null && sp[0] in 0f..w.toFloat() && sp[1] in 0f..h.toFloat()) { if (hintShowing) { hintShowing = false; ui.hint(null) }; return }
+        if (!hintShowing) Diary.note("hint shown toward #${target.id}")
+        hintShowing = true
+        ui.hint(atan2(vy, vx))
+    }
+
+    // ------------------------------------------------------------------ helpers
+    private fun drawCamera() {
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDepthMask(false)
+        GLES20.glUseProgram(camProg)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(camProg, "s"), 0)
+        val ap = GLES20.glGetAttribLocation(camProg, "p"); val at = GLES20.glGetAttribLocation(camProg, "t")
+        quad.position(0); camUvBuf.position(0)
+        GLES20.glVertexAttribPointer(ap, 2, GLES20.GL_FLOAT, false, 0, quad); GLES20.glEnableVertexAttribArray(ap)
+        GLES20.glVertexAttribPointer(at, 2, GLES20.GL_FLOAT, false, 0, camUvBuf); GLES20.glEnableVertexAttribArray(at)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(ap); GLES20.glDisableVertexAttribArray(at)
+        GLES20.glDepthMask(true)
+    }
+
+    private fun dist(x: Float, y: Float, z: Float) = sqrt(x * x + y * y + z * z)
+    private fun buf(f: FloatArray): FloatBuffer = ByteBuffer.allocateDirect(f.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(f); position(0) }
+    private fun program(vs: String, fs: String): Int {
+        fun sh(type: Int, src: String): Int {
+            val s = GLES20.glCreateShader(type); GLES20.glShaderSource(s, src); GLES20.glCompileShader(s)
+            val okv = IntArray(1); GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, okv, 0)
+            if (okv[0] == 0) Diary.note("shader error: " + GLES20.glGetShaderInfoLog(s))
+            return s
+        }
+        return GLES20.glCreateProgram().also { GLES20.glAttachShader(it, sh(GLES20.GL_VERTEX_SHADER, vs)); GLES20.glAttachShader(it, sh(GLES20.GL_FRAGMENT_SHADER, fs)); GLES20.glLinkProgram(it) }
+    }
+}
+
+private const val ANI_VS = """
+attribute vec2 q;
+uniform mat4 uVP; uniform mat4 uView;
+uniform vec3 uBL; uniform vec3 uRight; uniform vec3 uUp;
+varying vec2 vUv; varying vec4 vClip; varying float vDepth;
+void main(){
+  vec3 wp = uBL + uRight * (q.x + 0.5) + uUp * q.y;
+  vUv = vec2(q.x + 0.5, 1.0 - q.y);
+  vDepth = -(uView * vec4(wp, 1.0)).z;
+  vClip = uVP * vec4(wp, 1.0);
+  gl_Position = vClip;
+}
+"""
+
+private const val ANI_FS = """
+#extension GL_OES_EGL_image_external : require
+precision mediump float;
+varying vec2 vUv; varying vec4 vClip; varying float vDepth;
+uniform sampler2D uCol; uniform sampler2D uLin; uniform samplerExternalOES uCam; uniform sampler2D uDepth;
+uniform vec2 uC0; uniform vec2 uC1; uniform vec2 uC2; uniform vec2 uC3;
+uniform float uBlend; uniform float uDepthOn; uniform float uShine; uniform float uAlpha;
+uniform vec3 uLight; uniform vec2 uEye0; uniform vec2 uEye1;
+vec2 camUv(vec2 ndc){ vec2 s = ndc * 0.5 + 0.5; return mix(mix(uC0, uC1, s.x), mix(uC2, uC3, s.x), s.y); }
+void main(){
+  vec4 c = texture2D(uCol, vUv);
+  float la = texture2D(uLin, vUv).a * 0.92;
+  if (c.a < 0.01 && la < 0.01) discard;
+  vec3 own = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
+  vec2 cu = camUv(vClip.xy / vClip.w);
+  // hidden behind real things: Google AR's depth of the room at this point
+  float vis = 1.0;
+  if (uDepthOn > 0.5) {
+    vec2 packed = texture2D(uDepth, cu).ra;
+    float realM = dot(packed, vec2(255.0, 65280.0)) / 1000.0;
+    if (realM > 0.05) vis = clamp((realM - vDepth) / 0.08 + 0.5, 0.0, 1.0);
+  }
+  // the colours she borrows: the room around this point, blurred
+  vec3 bg = vec3(0.0);
+  for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) bg += texture2D(uCam, cu + vec2(float(i), float(j)) * 0.03).rgb;
+  bg /= 9.0;
+  float lum = dot(own, vec3(0.3, 0.59, 0.11));
+  vec3 fill = mix(own, bg * (0.6 + 0.8 * lum), clamp(uBlend * 1.15, 0.0, 1.0));
+  fill *= uLight;
+  float fade = uBlend < 0.85 ? 1.0 : max(0.0, 1.0 - (uBlend - 0.85) / 0.15);
+  vec3 rgb = mix(fill, vec3(0.05, 0.04, 0.05), la);
+  float outA = max(c.a * fade, la);
+  vec2 d0 = (vUv - uEye0) * vec2(1.0, 0.58); vec2 d1 = (vUv - uEye1) * vec2(1.0, 0.58);
+  float sh = uShine * (exp(-dot(d0, d0) / 0.00015) + exp(-dot(d1, d1) / 0.00015));
+  rgb += vec3(1.0, 0.85, 0.45) * sh;
+  outA = max(outA, min(1.0, sh));
+  gl_FragColor = vec4(rgb, outA * vis * uAlpha);
+}
+"""
