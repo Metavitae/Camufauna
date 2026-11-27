@@ -311,7 +311,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 ui.placed(animals.size, true, kind(hit))
             }
             Mode.HUNT -> {
-                val hitAn = animals.filter { !it.found && it.anchor.trackingState == TrackingState.TRACKING }
+                val hitAn = animals.filter { !it.found && it.anchor.trackingState != TrackingState.STOPPED }
                     .firstOrNull { tapInside(it, x, y, eye) }
                 if (hitAn != null) {
                     hitAn.found = true
@@ -461,7 +461,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
     private fun drawAnimals(eye: com.google.ar.core.Pose, haveDepth: Boolean) {
         if (mode == Mode.COVER || mode == Mode.SCAN) return
-        val live = animals.filter { it.anchor.trackingState == TrackingState.TRACKING }
+        // founder test 0.5.0 b6: 22 s in, Google AR put every pin "on hold" (PAUSED) while the camera still tracked, and paused
+        // pins were not drawn: 1 of 4 found. A paused pin keeps its last known spot, so the animal stays there and visible.
+        val live = animals.filter { it.anchor.trackingState != TrackingState.STOPPED }
         if (live.isEmpty()) return
         GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
