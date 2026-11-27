@@ -45,8 +45,8 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private val prefs by lazy { getSharedPreferences("lab", MODE_PRIVATE) }
     private val tone by lazy { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull() }
 
-    /** Sombra sitting (her sheet): about 0.8 m from chest to rump and 0.8 m tall (a jaguar sits about that high) */
-    private val REAL_M = 0.8f
+    /** sizes are a share of each animal's real size (HuntGL.KINDS: Sombra sitting 0.8 m, Tapón 2 m); 1 = real */
+    private val REAL = 1f
     private var huntMinutes = 3
     private var huntEndsAt = 0L
     private var blendLevel = 0   // 0 easy, 1 medium, 2 hard, 3 lines only
@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private fun startAr() {
         if (gl != null) return
         val g = HuntGL(this, this); gl = g
-        g.widthM = prefs.getFloat("lengthM", REAL_M)
+        g.sizeScale = prefs.getFloat("sizeScale", REAL); g.hideKind = prefs.getInt("hideKind", 0)
         g.blend = blendValues[blendLevel]
         solo = prefs.getBoolean("solo", true); soloCount = prefs.getInt("soloCount", 5); huntMinutes = prefs.getInt("huntMinutes", 3)
         root.addView(g.view, 0, FrameLayout.LayoutParams(-1, -1))
@@ -113,10 +113,10 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private fun sizeAndBlendRows(again: () -> Unit) {
         val g = gl ?: return
         bar.addView(row(
-            btn("−") { setSize(g.widthM / 1.25f) },
-            label(sizeText(g.widthM), "size"),
-            btn("+") { setSize(g.widthM * 1.25f) },
-            btn(say("Real size", "Tamaño real")) { setSize(REAL_M) }))
+            btn("−") { setSize(g.sizeScale / 1.25f) },
+            label(sizeText(g.sizeScale), "size"),
+            btn("+") { setSize(g.sizeScale * 1.25f) },
+            btn(say("Real size", "Tamaño real")) { setSize(REAL) }))
         val names = listOf(say("Easy", "Fácil"), say("Medium", "Medio"), say("Hard", "Difícil"), say("Lines", "Líneas"))
         bar.addView(row(*names.mapIndexed { i, n -> chip(n, i == blendLevel) { blendLevel = i; g.blend = blendValues[i]; again() } }.toTypedArray()))
     }
@@ -126,10 +126,13 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         cover.visibility = View.GONE
         if (solo) { scanPhase(); return }
         g.mode = HuntGL.Mode.HIDE
-        message(say("Hider: tap where Sombra hides", "Escondedor: toca donde se esconde Sombra"),
+        val k = HuntGL.KINDS[g.hideKind]
+        message(say("Hider: tap where ${k.label} hides", "Escondedor: toca donde se esconde ${k.label}"),
             say("Move the phone slowly first so it sees the room · up to 5", "Mueve el teléfono despacio para que vea el cuarto · hasta 5"))
         bar.removeAllViews()
         bar.addView(modeRow())
+        // which animal the next tap hides
+        bar.addView(row(*HuntGL.KINDS.mapIndexed { i, kk -> chip(kk.label, i == g.hideKind) { g.hideKind = i; prefs.edit().putInt("hideKind", i).apply(); hidePhase() } }.toTypedArray()))
         sizeAndBlendRows { hidePhase() }
         bar.addView(row(
             btn(say("Start over", "Empezar de nuevo")) { g.clearAll(); Diary.note("hider cleared all"); hidePhase() },
@@ -166,14 +169,15 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
 
     private fun setSize(m: Float) {
         val g = gl ?: return
-        g.widthM = m.coerceIn(0.1f, 6f); prefs.edit().putFloat("lengthM", g.widthM).apply()
-        bar.findViewWithTag<TextView>("size")?.text = sizeText(g.widthM)
-        if (g.animals.isNotEmpty()) Diary.note("size changed to %.2f m for all %d hidden".format(g.widthM, g.animals.size))
+        g.sizeScale = m.coerceIn(0.1f, 3f); prefs.edit().putFloat("sizeScale", g.sizeScale).apply()
+        bar.findViewWithTag<TextView>("size")?.text = sizeText(g.sizeScale)
+        if (g.animals.isNotEmpty()) Diary.note("size changed to %.0f%% of real for all %d hidden".format(g.sizeScale * 100, g.animals.size))
     }
-    private fun sizeText(m: Float): String {
+    /** e.g. "real size" or "80% · Sombra 64 cm" (the hider's chosen animal, or the first one) */
+    private fun sizeText(r: Float): String {
+        val k = HuntGL.KINDS[gl?.hideKind ?: 0]; val m = k.realM * r
         val len = if (m < 1f) "${(m * 100).toInt()} cm" else String.format(Locale.US, "%.1f m", m)
-        val r = m / REAL_M
-        return if (kotlin.math.abs(r - 1f) < 0.02f) "$len · " + say("real", "real") else "$len · ${(r * 100).toInt()}%"
+        return if (kotlin.math.abs(r - 1f) < 0.02f) say("real size", "tamaño real") else "${(r * 100).toInt()}% · ${k.label} $len"
     }
 
     private fun coverPhase() {
@@ -289,11 +293,11 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         }
         box.addView(text("Camufauna Lab", 30f, true))
         listOf(
-            say("Solo: walk around and look at the whole room. Press start: the app hides Sombra, then you hunt.", "Solo: camina y mira todo el cuarto. Toca empezar: la app esconde a Sombra y tú la buscas."),
+            say("Solo: walk around and look at the whole room. Press start: the app hides the animals, then you hunt.", "Solo: camina y mira todo el cuarto. Toca empezar: la app esconde a los animales y tú los buscas."),
             say("Versus:", "Versus:"),
-            say("1 · The hider walks around and taps real spots. Sombra hides there at her real size.", "1 · El escondedor camina y toca lugares reales. Sombra se esconde ahí a su tamaño real."),
+            say("1 · The hider picks an animal, walks around and taps real spots. It hides there at its real size.", "1 · El escondedor elige un animal, camina y toca lugares reales. Se esconde ahí a su tamaño real."),
             say("2 · Pass the phone. The hunter picks 3 or 5 minutes.", "2 · Pasa el teléfono. El cazador elige 3 o 5 minutos."),
-            say("3 · Hunter: tap Sombra when you spot her. Watch for her eyes catching the light.", "3 · Cazador: toca a Sombra cuando la veas. Fíjate en el brillo de sus ojos.")
+            say("3 · Hunter: tap an animal when you spot it. Watch for eyes catching the light.", "3 · Cazador: toca un animal cuando lo veas. Fíjate en el brillo de los ojos.")
         ).forEach { box.addView(text(it, 17f, false)) }
         box.addView(btn(say("Got it", "Entendido"), primary = true) { root.removeView(box) })
         root.addView(box, FrameLayout.LayoutParams(-1, -1))

@@ -31,8 +31,16 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/** A hidden animal: a 3D body pinned to the room at its feet, turned to [yawDeg] (it stays put: walk around it). widthM = her length. */
-class Animal(val id: Int, val anchor: Anchor, @Volatile var widthM: Float, val blend: Float, val period: Float, val phase: Float, val yawDeg: Float) {
+/** One kind of animal in the cast: its 3D body, its sheet (paint) and its numbers, from assets/animals/<name>.* (art/glb_to_mesh.py). */
+class Kind(val name: String, val label: String, val realM: Float, val floorOnly: Boolean) {
+    var body: FloatBuffer? = null; var verts = 0; var tex = 0
+    var h = 1f; var w = 0.5f                                   // body height and width, its length = 1
+    var side = FloatArray(4); var front = FloatArray(4); var back = FloatArray(4)
+    var eyeA = FloatArray(3); var eyeB = FloatArray(3)
+}
+
+/** A hidden animal: a 3D body pinned to the room at its feet, turned to [yawDeg] (it stays put: walk around it). widthM = its length in metres. */
+class Animal(val id: Int, val kind: Kind, val anchor: Anchor, @Volatile var widthM: Float, val blend: Float, val period: Float, val phase: Float, val yawDeg: Float) {
     @Volatile var found = false
 }
 
@@ -64,8 +72,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     private class Spot(val pose: com.google.ar.core.Pose, val trackable: com.google.ar.core.Trackable, val kind: String)
 
     companion object {
-        /** the animal in this Lab: its 3D body, sheet and numbers in assets/animals/ (art/glb_to_mesh.py) */
-        const val ANIMAL = "sombra"
+        /** the cast in this Lab (real sizes = length, sheet poses): Sombra sits (0.8 m), Tapón stands (2 m, floor only) */
+        val KINDS = listOf(Kind("sombra", "Sombra", 0.8f, false), Kind("tapon", "Tapón", 2.0f, true))
         const val MAX_ANIMALS = 5
     }
 
@@ -81,9 +89,12 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     @Volatile var shaderError: String? = null
 
     @Volatile var mode = Mode.HIDE
-    /** one size for every Sombra: changing it resizes the hidden ones too, live (founder test Nov 27: he hid 5, then pressed − expecting them to shrink) */
-    @Volatile var widthM = 1.1f
-        set(v) { field = v; animals.forEach { it.widthM = v } }
+    /** one size for every animal, as a share of its real size (1 = real): changing it resizes the hidden ones too, live
+     *  (founder test Nov 27: he hid 5, then pressed − expecting them to shrink) */
+    @Volatile var sizeScale = 1f
+        set(v) { field = v; animals.forEach { it.widthM = it.kind.realM * v } }
+    /** versus: which animal the next hider tap places */
+    @Volatile var hideKind = 0
     @Volatile var blend = 0f
     @Volatile private var tap: FloatArray? = null
     @Volatile private var clearAsked = false
@@ -95,13 +106,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
     // GL
     private var camTex = 0; private var camProg = 0; private var aniProg = 0; private var shadowProg = 0
-    private var body: FloatBuffer? = null; private var bodyVerts = 0
     private val modelM = FloatArray(16)
-    private var colTex = 0; private var depthTex = 0
-    // the animal's numbers (assets/animals/<name>.txt): body height and width (length = 1), the sheet's view boxes, eye spots
-    private var bodyH = 1f; private var bodyW = 0.5f
-    private var boxSide = FloatArray(4); private var boxFront = FloatArray(4); private var boxBack = FloatArray(4)
-    private var eyeA = FloatArray(3); private var eyeB = FloatArray(3)
+    private var depthTex = 0
     private var w = 1; private var h = 1
     @Volatile private var geoSet = false
     private val quad: FloatBuffer = buf(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
@@ -151,25 +157,28 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     // ------------------------------------------------------------------ GL setup
     override fun onSurfaceCreated(g: GL10?, c: EGLConfig?) {
         GLES20.glClearColor(0f, 0f, 0f, 1f)
-        val t = IntArray(4); GLES20.glGenTextures(4, t, 0)
-        camTex = t[0]; colTex = t[1]; depthTex = t[3]
+        val t = IntArray(2 + KINDS.size); GLES20.glGenTextures(t.size, t, 0)
+        camTex = t[0]; depthTex = t[1]
+        KINDS.forEachIndexed { i, k -> k.tex = t[2 + i] }
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTex)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        loadPicture(colTex, "animals/$ANIMAL.webp")
-        runCatching {
-            a.assets.open("animals/$ANIMAL.txt").bufferedReader().readLines().forEach { line ->
-                val w = line.trim().split(Regex("\\s+")); val v = w.drop(1).map { it.toFloat() }.toFloatArray()
-                when (w[0]) {
-                    "height" -> bodyH = v[0]
-                    "width" -> bodyW = v[0]
-                    "side" -> boxSide = v
-                    "front" -> boxFront = v
-                    "back" -> boxBack = v
-                    "eyes" -> { eyeA = floatArrayOf(v[0], v[1], -v[2]); eyeB = floatArrayOf(v[0], v[1], v[2]) }
+        for (k in KINDS) {
+            loadPicture(k.tex, "animals/${k.name}.webp")
+            runCatching {
+                a.assets.open("animals/${k.name}.txt").bufferedReader().readLines().forEach { line ->
+                    val w = line.trim().split(Regex("\\s+")); val v = w.drop(1).map { it.toFloat() }.toFloatArray()
+                    when (w[0]) {
+                        "height" -> k.h = v[0]
+                        "width" -> k.w = v[0]
+                        "side" -> k.side = v
+                        "front" -> k.front = v
+                        "back" -> k.back = v
+                        "eyes" -> { k.eyeA = floatArrayOf(v[0], v[1], -v[2]); k.eyeB = floatArrayOf(v[0], v[1], v[2]) }
+                    }
                 }
-            }
-        }.onFailure { Diary.note("animal numbers failed: ${it.message}") }
+            }.onFailure { Diary.note("${k.label} numbers failed: ${it.message}") }
+        }
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthTex)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
@@ -181,14 +190,14 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 v; uniform samplerExternalOES s; void main(){ gl_FragColor=vec4(texture2D(s,v).rgb,1.0); }")
         aniProg = program(asset("shaders/animal.vert"), asset("shaders/animal.frag"))
         shadowProg = program(asset("shaders/shadow.vert"), asset("shaders/shadow.frag"))
-        // the 3D body: x y z nx ny nz per vertex (art/glb_to_mesh.py)
-        runCatching {
-            val bytes = a.assets.open("animals/$ANIMAL.mesh").use { it.readBytes() }
-            body = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+        // the 3D bodies: x y z nx ny nz per vertex (art/glb_to_mesh.py)
+        for (k in KINDS) runCatching {
+            val bytes = a.assets.open("animals/${k.name}.mesh").use { it.readBytes() }
+            k.body = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
                 put(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()); position(0) }
-            bodyVerts = bytes.size / 24
-            Diary.note("Sombra 3D body loaded: ${bodyVerts / 3} triangles")
-        }.onFailure { shaderError = "3D body: ${it.message}"; Diary.note("3D body failed: ${it.message}") }
+            k.verts = bytes.size / 24
+            Diary.note("${k.label} 3D body loaded: ${k.verts / 3} triangles")
+        }.onFailure { shaderError = "3D body ${k.label}: ${it.message}"; Diary.note("${k.label} 3D body failed: ${it.message}") }
     }
 
     private fun loadPicture(tex: Int, name: String) {
@@ -293,10 +302,11 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 val p = hit.hitPose
                 // head toward the hider, turned a little so she shows her three-quarter side
                 val face = Math.toDegrees(atan2((eye.tz() - p.tz()).toDouble(), -(eye.tx() - p.tx()).toDouble())).toFloat()
-                val an = Animal(nextId++, anchor, widthM, blend, 9f + 6f * r, r * 9f, face + (if (r < 0.5f) -1 else 1) * (25f + 30f * r))
+                val k = KINDS[hideKind.coerceIn(0, KINDS.size - 1)]
+                val an = Animal(nextId++, k, anchor, k.realM * sizeScale, blend, 9f + 6f * r, r * 9f, face + (if (r < 0.5f) -1 else 1) * (25f + 30f * r))
                 animals.add(an)
                 val dist = dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz())
-                Diary.note("hidden #${an.id}: on ${kind(hit)} · %.2f m away · height %.2f m vs phone · size %.2f m · blend %.2f".format(dist, p.ty() - eye.ty(), widthM, blend))
+                Diary.note("hidden #${an.id} ${k.label}: on ${kind(hit)} · %.2f m away · height %.2f m vs phone · size %.2f m · blend %.2f".format(dist, p.ty() - eye.ty(), an.widthM, blend))
                 ui.placed(animals.size, true, kind(hit))
             }
             Mode.HUNT -> {
@@ -361,30 +371,35 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         if (live.isEmpty()) { ui.autoHidden(0, "nospots"); return }
         val floorY = live.map { it.pose.ty() }.sorted()[live.size / 10]
         val raised = { sp: Spot -> sp.pose.ty() - floorY > 0.25f }
-        val apart = max(1f, widthM)
-        val chosen = ArrayList<Spot>()
+        // the cast for this round: a mix, every kind at least once when there is room for it
+        val cast = (KINDS.indices.toList() + List(count) { (Math.random() * KINDS.size).toInt() }).take(count).shuffled().map { KINDS[it] }
+        val chosen = ArrayList<Pair<Spot, Kind>>()
         val pool = live.shuffled().toMutableList()
-        while (chosen.size < count && pool.isNotEmpty()) {
-            val needRaised = chosen.count(raised) < count / 2 && pool.any(raised)
-            val best = pool.map { sp ->
-                val near = chosen.minOfOrNull { c -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) } ?: 3f
+        for (k in cast) {
+            if (pool.isEmpty()) break
+            val len = k.realM * sizeScale
+            val needRaised = !k.floorOnly && chosen.count { raised(it.first) } < count / 2 && pool.any(raised)
+            val best = pool.filter { !k.floorOnly || !raised(it) }.map { sp ->
+                // far enough from the others: at least 1 m, or the two animals' half-lengths
+                val tooNear = chosen.any { (c, ck) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) < max(1f, (len + ck.realM * sizeScale) * 0.6f) }
+                val near = chosen.minOfOrNull { (c, _) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) } ?: 3f
                 val score = near * (0.7f + 0.6f * Math.random().toFloat()) + if (needRaised && raised(sp)) 1.5f else 0f
-                sp to (if (near < apart) -1f else score)
-            }.maxByOrNull { it.second } ?: break
-            if (best.second < 0f) break
-            chosen.add(best.first); pool.remove(best.first)
+                sp to (if (tooNear) -1f else score)
+            }.maxByOrNull { it.second } ?: continue
+            if (best.second < 0f) { Diary.note("no room for ${k.label} at %.2f m".format(len)); continue }
+            chosen.add(best.first to k); pool.remove(best.first)
         }
-        for (sp in chosen) {
+        for ((sp, k) in chosen) {
             val anchor = runCatching {
                 val tr = sp.trackable
                 if (tr is Plane && tr.trackingState == TrackingState.TRACKING) tr.createAnchor(sp.pose) else s.createAnchor(sp.pose)
             }.getOrNull() ?: continue
             val r = Math.random().toFloat()
-            val an = Animal(nextId++, anchor, widthM, blend, 9f + 6f * r, r * 9f, (Math.random() * 360).toFloat())
+            val an = Animal(nextId++, k, anchor, k.realM * sizeScale, blend, 9f + 6f * r, r * 9f, (Math.random() * 360).toFloat())
             animals.add(an)
-            Diary.note("app hid #${an.id}: on ${sp.kind} · %.2f m above the floor · size %.2f m · blend %.2f".format(sp.pose.ty() - floorY, widthM, blend))
+            Diary.note("app hid #${an.id} ${k.label}: on ${sp.kind} · %.2f m above the floor · size %.2f m · blend %.2f".format(sp.pose.ty() - floorY, an.widthM, blend))
         }
-        Diary.note("app hiding: ${animals.size} of $count asked · from ${live.size} spots · at least %.1f m apart".format(apart))
+        Diary.note("app hiding: ${animals.size} of $count asked · from ${live.size} spots")
         ui.autoHidden(animals.size, if (animals.size < count) "fewspots" else "")
     }
 
@@ -401,7 +416,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     private fun corners(an: Animal): List<FloatArray> {
         val m = model(an).copyOf()
         val out = ArrayList<FloatArray>(8)
-        for (x in floatArrayOf(-0.5f, 0.5f)) for (y in floatArrayOf(0f, bodyH)) for (z in floatArrayOf(-bodyW / 2, bodyW / 2)) {
+        for (x in floatArrayOf(-0.5f, 0.5f)) for (y in floatArrayOf(0f, an.kind.h)) for (z in floatArrayOf(-an.kind.w / 2, an.kind.w / 2)) {
             val r = FloatArray(4); Matrix.multiplyMV(r, 0, m, 0, floatArrayOf(x, y, z, 1f), 0); out.add(r)
         }
         return out
@@ -423,7 +438,6 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
     private fun drawAnimals(eye: com.google.ar.core.Pose, haveDepth: Boolean) {
         if (mode == Mode.COVER || mode == Mode.SCAN) return
-        val bd = body ?: return
         val live = animals.filter { it.anchor.trackingState == TrackingState.TRACKING }
         if (live.isEmpty()) return
         GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
@@ -437,7 +451,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         quad.position(0); GLES20.glVertexAttribPointer(sq, 2, GLES20.GL_FLOAT, false, 0, quad); GLES20.glEnableVertexAttribArray(sq)
         for (an in live) {
             GLES20.glUniformMatrix4fv(su("uModel"), 1, false, model(an), 0)
-            GLES20.glUniform1f(su("uShW"), bodyW / 2 * 1.1f)
+            GLES20.glUniform1f(su("uShW"), an.kind.w / 2 * 1.1f)
             GLES20.glUniform1f(su("uDark"), 0.42f * (1f - (if (an.found) 0f else an.blend) * 0.7f))
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }
@@ -452,31 +466,36 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         GLES20.glUniformMatrix4fv(u("uVP"), 1, false, vp, 0)
         GLES20.glUniformMatrix4fv(u("uView"), 1, false, viewM, 0)
         GLES20.glUniform3f(u("uEyePos"), eye.tx(), eye.ty(), eye.tz())
-        GLES20.glUniform4f(u("uSide"), boxSide[0], boxSide[1], boxSide[2], boxSide[3])
-        GLES20.glUniform4f(u("uFront"), boxFront[0], boxFront[1], boxFront[2], boxFront[3])
-        GLES20.glUniform4f(u("uBack"), boxBack[0], boxBack[1], boxBack[2], boxBack[3])
-        GLES20.glUniform1f(u("uH"), bodyH); GLES20.glUniform1f(u("uW"), bodyW)
-        GLES20.glUniform3f(u("uEyeA"), eyeA[0], eyeA[1], eyeA[2]); GLES20.glUniform3f(u("uEyeB"), eyeB[0], eyeB[1], eyeB[2])
         GLES20.glUniform2f(u("uC0"), camUv[0], camUv[1]); GLES20.glUniform2f(u("uC1"), camUv[2], camUv[3])
         GLES20.glUniform2f(u("uC2"), camUv[4], camUv[5]); GLES20.glUniform2f(u("uC3"), camUv[6], camUv[7])
         GLES20.glUniform3f(u("uLight"), light[0], light[1], light[2])
         GLES20.glUniform1f(u("uDepthOn"), if (haveDepth) 1f else 0f)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, colTex); GLES20.glUniform1i(u("uCol"), 0)
+        GLES20.glUniform1i(u("uCol"), 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTex); GLES20.glUniform1i(u("uCam"), 2)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE3); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthTex); GLES20.glUniform1i(u("uDepth"), 3)
         val ap = GLES20.glGetAttribLocation(aniProg, "p"); val anrm = GLES20.glGetAttribLocation(aniProg, "n")
-        bd.position(0); GLES20.glVertexAttribPointer(ap, 3, GLES20.GL_FLOAT, false, 24, bd); GLES20.glEnableVertexAttribArray(ap)
-        bd.position(3); GLES20.glVertexAttribPointer(anrm, 3, GLES20.GL_FLOAT, false, 24, bd); GLES20.glEnableVertexAttribArray(anrm)
-        bd.position(0)
+        GLES20.glEnableVertexAttribArray(ap); GLES20.glEnableVertexAttribArray(anrm)
 
         val t = (SystemClock.uptimeMillis() - huntStartedAt) / 1000f
-        for (an in live) {
+        // one kind at a time: its body, its paint and its numbers, then every animal of that kind
+        for ((k, group) in live.groupBy { it.kind }) {
+            val bd = k.body ?: continue
+            bd.position(0); GLES20.glVertexAttribPointer(ap, 3, GLES20.GL_FLOAT, false, 24, bd)
+            bd.position(3); GLES20.glVertexAttribPointer(anrm, 3, GLES20.GL_FLOAT, false, 24, bd); bd.position(0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, k.tex)
+            GLES20.glUniform4f(u("uSide"), k.side[0], k.side[1], k.side[2], k.side[3])
+            GLES20.glUniform4f(u("uFront"), k.front[0], k.front[1], k.front[2], k.front[3])
+            GLES20.glUniform4f(u("uBack"), k.back[0], k.back[1], k.back[2], k.back[3])
+            GLES20.glUniform1f(u("uH"), k.h); GLES20.glUniform1f(u("uW"), k.w)
+            GLES20.glUniform3f(u("uEyeA"), k.eyeA[0], k.eyeA[1], k.eyeA[2]); GLES20.glUniform3f(u("uEyeB"), k.eyeB[0], k.eyeB[1], k.eyeB[2])
+          for (an in group) {
             GLES20.glUniformMatrix4fv(u("uModel"), 1, false, model(an), 0)
             // found animals show in full colour; hiding shows what the hunter will get
             GLES20.glUniform1f(u("uBlend"), if (an.found) 0f else an.blend)
             GLES20.glUniform1f(u("uShine"), if (mode == Mode.HUNT && !an.found) tell(t, an) else 0f)
             GLES20.glUniform1f(u("uAlpha"), 1f)
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, bodyVerts)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, k.verts)
+          }
         }
         GLES20.glDisableVertexAttribArray(ap); GLES20.glDisableVertexAttribArray(anrm)
         GLES20.glDisable(GLES20.GL_CULL_FACE); GLES20.glDisable(GLES20.GL_DEPTH_TEST)
