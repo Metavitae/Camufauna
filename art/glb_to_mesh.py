@@ -71,13 +71,14 @@ data = np.concatenate([P[f].reshape(-1, 3), N[f].reshape(-1, 3)], 1).astype("<f4
 data.tofile(os.path.join(OUTD, name + ".mesh"))
 
 # ---- paint + numbers
-keep = (mask > 0).astype(np.uint8); filled = img.copy()
-for _ in range(12):
-    kb = cv2.blur(keep.astype(np.float32), (5, 5)); grow = (keep == 0) & (kb > 0)
-    filled[grow] = (cv2.blur(filled * keep[:, :, None], (5, 5))[grow] / kb[grow][:, None]).astype(np.uint8)
-    keep = np.maximum(keep, grow.astype(np.uint8))
+# Every pixel around the animals takes the colour of the nearest animal pixel, and the picture has NO see-through part:
+# phones load see-through pixels as black, and the 3D body never matches the drawing's outline exactly, so wherever it
+# poked past the outline it went black (founder test 0.5.0: "they look almost black now").
+inside = mask > 0
+_, (iy, ix) = ndimage.distance_transform_edt(~inside, return_indices=True)
+filled = img[iy, ix]
 # 2048 x 1024 (power of two sizes: phones can make smooth smaller copies of it); the view boxes are 0..1, so they still fit
-Image.fromarray(np.dstack([filled, (mask > 0).astype(np.uint8) * 255])).resize((2048, 1024), Image.LANCZOS).save(os.path.join(OUTD, name + ".webp"), quality=90)
+Image.fromarray(filled).resize((2048, 1024), Image.LANCZOS).save(os.path.join(OUTD, name + ".webp"), quality=92)
 def box(vw): return "%.5f %.5f %.5f %.5f" % (vw["x"] / W, vw["y"] / H, (vw["x"] + vw["w"]) / W, (vw["y"] + vw["h"]) / H)
 hgt = P[:, 1].max(); wid = P[:, 2].max() - P[:, 2].min()
 open(os.path.join(OUTD, name + ".txt"), "w").write(
