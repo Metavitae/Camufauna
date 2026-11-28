@@ -28,6 +28,8 @@ class IntroActivity : Activity() {
     private val hits = HashMap<String, Int>()
     private fun raw(n: String) = pool.load(this, resources.getIdentifier(n, "raw", packageName), 1)
     @Volatile private var finished = false
+    /** the opening's music: a real cumbia band, Saravena, Colombia (Freesound 405031 by kyles, CC0), 14.8 s cut */
+    private var band: android.media.MediaPlayer? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(b: Bundle?) {
@@ -41,7 +43,7 @@ class IntroActivity : Activity() {
             inst["flute"] = listOf("cm_flute_l_c4" to 60f, "cm_flute_l_e4" to 64f, "cm_flute_l_a4" to 69f, "cm_flute_l_e5" to 76f,
                 "cm_flute_l_a5" to 81f, "cm_flute_l_c6" to 84f, "cm_flute_l_e6" to 88f).map { raw(it.first) to it.second }
             inst["bass"] = listOf("cm_ebass_e1" to 28f, "cm_ebass_b1" to 35f, "cm_ebass_d2" to 38f, "cm_ebass_ds2" to 39f).map { raw(it.first) to it.second }
-            for ((k, n) in listOf("maracas" to "cm_maracas_1", "llamador" to "cm_congamute_1", "alegre" to "cm_conga_1", "bongo" to "cm_bongo_1",
+            for ((k, n) in listOf("maracas" to "cm_maracas_1", "maracas2" to "cm_maracas_2", "llamador" to "cm_congamute_1", "alegre" to "cm_conga_1", "bongo" to "cm_bongo_1",
                     "tambora" to "cm_kick_2", "cajon" to "cm_cajon_1", "low" to "cm_congalow_1")) hits[k] = raw(n)
         }
         val calm = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
@@ -50,11 +52,13 @@ class IntroActivity : Activity() {
         w.setBackgroundColor(Color.parseColor("#e6e9e6"))
         w.settings.javaScriptEnabled = true
         w.settings.allowFileAccess = true
+        @Suppress("DEPRECATION") w.settings.allowFileAccessFromFileURLs = true   // the page loads the animals' 3D bodies from the app
         w.settings.mediaPlaybackRequiresUserGesture = false
         w.addJavascriptInterface(object {
             /** one note of the groove: an instrument at a MIDI pitch, or a drum (midi ignored) */
             @JavascriptInterface fun note(name: String, midi: Int, vol: Float) {
                 if (finished || mute) return
+                if (name == "band") { runOnUiThread { band = android.media.MediaPlayer.create(this@IntroActivity, R.raw.cm_band_saravena)?.apply { start() } }; return }
                 val hit = hits[name]
                 val s = if (hit != null) pool.play(hit, vol, vol, 1, 0, 1f) else {
                     val set = inst[name] ?: return
@@ -65,7 +69,7 @@ class IntroActivity : Activity() {
             }
             /** tap to skip: the sound fades with the picture (0.3 s) */
             @JavascriptInterface fun skip() {
-                Thread { for (k in 5 downTo 0) { val v = k / 5f; synchronized(streams) { for (s in streams) pool.setVolume(s, v, v) }; try { Thread.sleep(60) } catch (_: Exception) {} } }.start()
+                Thread { for (k in 5 downTo 0) { val v = k / 5f; synchronized(streams) { for (s in streams) pool.setVolume(s, v, v) }; runCatching { band?.setVolume(v, v) }; try { Thread.sleep(60) } catch (_: Exception) {} } }.start()
             }
             @JavascriptInterface fun stats(json: String) { Diary.note("OPENING $json") }
             @JavascriptInterface fun done() { runOnUiThread { close() } }
@@ -83,6 +87,6 @@ class IntroActivity : Activity() {
     }
     override fun onPause() { super.onPause(); if (isFinishing) web?.loadUrl("about:blank") }
     // the last notes ring out for a moment after the picture fades (a skip has already faded the sound)
-    override fun onDestroy() { web?.destroy(); web = null; val p = pool; android.os.Handler(mainLooper).postDelayed({ p.release() }, 1500); super.onDestroy() }
+    override fun onDestroy() { band?.let { b -> android.os.Handler(mainLooper).postDelayed({ runCatching { b.release() } }, 1500) }; band = null; web?.destroy(); web = null; val p = pool; android.os.Handler(mainLooper).postDelayed({ p.release() }, 1500); super.onDestroy() }
     @Deprecated("Deprecated in Java") override fun onBackPressed() { close() }
 }

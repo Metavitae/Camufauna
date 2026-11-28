@@ -17,3 +17,4 @@
 | salsa/congalow_1.ogg | FreePats World Percussion | https://freepats.zenvoid.org/Percussion/world-and-rare-percussion.html | CC0 1.0 | 2026-11-03 |
 | merengue/cajon_1.ogg | FreePats World Percussion | https://freepats.zenvoid.org/Percussion/world-and-rare-percussion.html | CC0 1.0 | 2026-11-03 |
 | shared/kick_2.ogg | Sonic Pi sample set (freesound.org uploaders, collected by Sonic Pi) | https://raw.githubusercontent.com/sonic-pi-net/sonic-pi/main/etc/samples/drum_bass_soft.flac | CC0 1.0 | 2026-11-03 |
+| res/raw/cm_band_saravena.ogg (14.8 s cut from 3:16.7) | kyles, "cumbia band playing on stopped parade float in street for 40th anniversary party", Saravena, Colombia | https://freesound.org/people/kyles/sounds/405031/ | CC0 1.0 | 2026-11-27 |
