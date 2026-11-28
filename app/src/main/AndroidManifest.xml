@@ -22,5 +22,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- the Kithe opening (exported so CC can replay it over adb when testing) -->
+        <activity android:name=".IntroActivity" android:exported="true" android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
     </application>
 </manifest>

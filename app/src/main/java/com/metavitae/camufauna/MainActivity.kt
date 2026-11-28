@@ -1,6 +1,7 @@
 package com.metavitae.camufauna
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -56,6 +57,8 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private var soloCount = 5
     private var lastScanShown = 0L
 
+    /** the Kithe opening plays at every start; Google AR and the camera question come after it */
+    private val intro = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { decide(0) }
     private val askCam = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) startAr() else noCamera() }
 
     override fun onCreate(b: Bundle?) {
@@ -65,7 +68,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         build()
         if (!prefs.getBoolean("howtoSeen", false)) showHowTo()
-        decide(0)
+        if (b == null) intro.launch(Intent(this, IntroActivity::class.java)) else decide(0)
     }
 
     // ------------------------------------------------------------------ Google AR or not
