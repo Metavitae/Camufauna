@@ -11,246 +11,351 @@
 <script src="three.min.js"></script>
 <script>
 /*
- * "Kithe presents Camufauna" — storyboard v3 (founder: "presentation wise is much better"), in 3D like the other Kithe
- * openings (founder Nov 27: "Yes 3D"). About 14 s, plays at every start, one tap skips (0.3 s fade).
- * Everything is drawn here in the Moebius manner (clean ink contours, fine hatching, airy luminous colour) on flat
- * drawn panels standing at different depths, so the camera really moves through them and the POCO stays smooth.
- *  0-2 s    close-up of stems and broad leaves on light grey; Kithe's K hides among them in the same greens; all sway left
- *  2-4 s    the K sways the other way, against the wind
- *  4-6 s    the K's colours return part by part (upper stem, lower stem, upper leaf, lower leaf); the ink lines stay
- *  6-7.5 s  KITHE PRESENTS (KITHE PRESENTA in Spanish)
- *  7.5-9 s  the K blends back into the leaves; the camera pulls back: the foliage is a big house plant in a drawn room
- *  9-12 s   animals move among everyday things (only Sombra's art exists: the others are simple ink placeholders)
- *  12-14 s  they freeze and blend into the room until only their tells remain; the House plant logo lands
- * Music: an original Afrocumbia-style groove on real recorded instruments (CC0), played by the app (Kithe.note).
+ * "Kithe presents Camufauna" v2 — storyboard v3, all real 3D (founder Nov 27: "I'm pretty damn sure you can do much,
+ * MUCH better", picked route 1: real 3D now). A modelled house plant, a modelled room and our own 3D animals, in one
+ * ink look: three tones of luminous colour, hatching in the shade (fixed to the surfaces, it never slides), and a clean
+ * ink outline around every solid. About 14 s; plays at every start; one tap skips (0.3 s fade).
+ *  0-2     close-up in the plant's stems and broad leaves; Kithe's K hides among them in the same green; all sway left
+ *  2-4     the K sways the other way, against the wind
+ *  4-6     the K's colours come back part by part (upper stem, lower stem, upper leaf, lower leaf); its ink stays
+ *  6-7.5   KITHE PRESENTS (KITHE PRESENTA in Spanish)
+ *  7.5-9   the K blends back; the camera glides back: the leaves are a big house plant in a room
+ *  9-12    our animals move among everyday things: Pico among the bottles, Trasto on the window sill, Lento on the
+ *          curtain rod, Rizo up the lamp stand, Sombra by the sofa, Tapón crossing the room, Don Caimán on the rug
+ *  12-14   they freeze and blend into the room until only their eyes remain; the House plant logo lands
+ * Music: Afrocumbia (founder's choice) on real recorded instruments (CC0), played by the app (Kithe.note).
+ * ?at=<seconds> freezes the picture at that moment (CC's checks on the laptop; the app never passes it).
  */
 const Q = new URLSearchParams(location.search);
-const ES = Q.get('es') === '1', MUTE = Q.get('mute') === '1', CALM = Q.get('calm') === '1';
+const ES = Q.get('es') === '1', MUTE = Q.get('mute') === '1', CALM = Q.get('calm') === '1', AT = Q.get('at');
 const K = window.Kithe || { note(){}, skip(){}, stats(){}, done(){} };
-const END = 14.2;
+const END = 14.4;
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
-renderer.setClearColor('#e6e9e6'); renderer.outputEncoding = THREE.sRGBEncoding;   // the drawings keep their light, luminous colours
+renderer.outputEncoding = THREE.sRGBEncoding;
+renderer.setClearColor('#e6e9e6');
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-const cam = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.05, 60);
+const cam = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.03, 40);
 addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); });
-scene.add(new THREE.HemisphereLight('#ffffff', '#c9d2cc', 0.95));
-const sun = new THREE.DirectionalLight('#fff6e8', 0.55); sun.position.set(2, 4, 3); scene.add(sun);
+const LIGHT = new THREE.Vector3(-0.55, 0.75, 0.38).normalize();   // soft daylight from the window side
 
-/* ---------- drawing helpers: ink + hatching on canvases ---------- */
-const INK = '#1d2422';
+/* ================= the ink look ================= */
+// Three tones (light, mid, shade), a warm lift where the light falls, hatching in the shade drawn in the room's own space
+// (it stays on the surface when the camera moves), and a blend toward the room's colour for the hiding at the end.
+const TOON_V = `
+  varying vec3 vN; varying vec3 vW; varying vec2 vUv;
+  void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz;
+    vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }`;
+const TOON_F = `
+  uniform vec3 uCol; uniform vec3 uL; uniform float uHatch; uniform float uOp; uniform vec3 uTo; uniform float uBlend;
+  uniform sampler2D uMap; uniform float uUseMap; uniform float uGlow; uniform float uFreq;
+  varying vec3 vN; varying vec3 vW; varying vec2 vUv;
+  void main(){
+    vec4 tx = uUseMap > 0.5 ? texture2D(uMap, vUv) : vec4(1.0);
+    if (tx.a < 0.5) discard;
+    vec3 base = uCol * tx.rgb;
+    vec3 N = normalize(vN); if (!gl_FrontFacing) N = -N;
+    float d = dot(N, uL);
+    float tone = d > 0.45 ? 1.0 : d > -0.05 ? 0.8 : 0.62;
+    vec3 c = base * tone + vec3(0.05, 0.04, 0.015) * step(0.45, d);
+    float h = fract(dot(vW, vec3(0.71, 0.71, 0.0)) * uFreq);
+    float inShade = 1.0 - smoothstep(-0.05, 0.2, d);
+    c = mix(c, c * 0.55, uHatch * inShade * step(0.64, h));
+    c = mix(c, uTo, uBlend) + base * uGlow;
+    gl_FragColor = vec4(c, uOp);
+  }`;
+function toon(col, o = {}) {
+  return new THREE.ShaderMaterial({ vertexShader: TOON_V, fragmentShader: TOON_F, transparent: !!o.trans, side: o.side ?? THREE.FrontSide,
+    uniforms: { uCol: { value: new THREE.Color(col) }, uL: { value: LIGHT }, uHatch: { value: o.hatch ?? 1 }, uOp: { value: 1 },
+      uTo: { value: new THREE.Color(o.to ?? col) }, uBlend: { value: 0 }, uMap: { value: o.map ?? null }, uUseMap: { value: o.map ? 1 : 0 },
+      uGlow: { value: o.glow ?? 0 }, uFreq: { value: o.freq ?? 90 } } });
+}
+// The ink outline: the solid pushed out along its surface directions and drawn from behind = one even line around it.
+const OUT_V = `uniform float uW; void main(){ vec4 w = modelMatrix * vec4(position + normal * uW, 1.0); gl_Position = projectionMatrix * viewMatrix * w; }`;
+const OUT_F = `uniform float uOp; void main(){ gl_FragColor = vec4(0.114, 0.141, 0.133, uOp); }`;
+function outlined(geo, mat, w = 0.006) {
+  const g = new THREE.Group(), m = new THREE.Mesh(geo, mat);
+  const o = new THREE.Mesh(geo, new THREE.ShaderMaterial({ vertexShader: OUT_V, fragmentShader: OUT_F, side: THREE.BackSide, transparent: true, uniforms: { uW: { value: w }, uOp: { value: 1 } } }));
+  g.add(o, m); g.userData = { mat, out: o.material }; return g;
+}
 function canvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d')]; }
-function tex(c) { const t = new THREE.CanvasTexture(c); t.anisotropy = 4; t.encoding = THREE.sRGBEncoding; return t; }
-function hatch(x, w, h, step, ang, width, alpha) {
-  // its own path (Path2D): the shape being shaded stays the current path, so its ink line can be drawn right after
-  x.save(); x.globalAlpha = alpha; x.strokeStyle = INK; x.lineWidth = width; const P = new Path2D();
-  const d = Math.hypot(w, h);
-  for (let i = -d; i < d; i += step) { const c = Math.cos(ang), s = Math.sin(ang); P.moveTo(w / 2 + c * i - s * d, h / 2 + s * i + c * d); P.lineTo(w / 2 + c * i + s * d, h / 2 + s * i - c * d); }
-  x.stroke(P); x.restore();
-}
-function panel(c, w, h) { const m = new THREE.MeshBasicMaterial({ map: tex(c), transparent: true, depthWrite: false, side: THREE.DoubleSide }); const g = new THREE.PlaneGeometry(w, h); return new THREE.Mesh(g, m); }
-function luminous(x, w, h, top, bottom) { const g = x.createLinearGradient(0, 0, 0, h); g.addColorStop(0, top); g.addColorStop(1, bottom); return g; }
+function tex(c, rep) { const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.anisotropy = 4; if (rep) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep[0], rep[1]); } return t; }
+const sm = (a, b, t) => { const x = Math.min(1, Math.max(0, (t - a) / (b - a))); return x * x * (3 - 2 * x); };
+const lerp = (a, b, k) => a + (b - a) * k;
+let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 
-/* ---------- a broad leaf, the same leaf as the House plant logo (shape, midrib, veins, hatched upper half) ---------- */
-function leafCanvas(fill, light) {
-  const [c, x] = canvas(512, 256); x.translate(16, 128); x.scale(3.1, 3.1);
+/* ================= the room (metres): floor, two walls, window with curtains, bar shelf with bottles, sofa, lamp, rug ================= */
+const room = new THREE.Group(); scene.add(room);
+function add(parent, obj, x, y, z) { obj.position.set(x, y, z); parent.add(obj); return obj; }
+{ const [c, x] = canvas(512, 512); x.fillStyle = '#e2c9a0'; x.fillRect(0, 0, 512, 512); x.strokeStyle = '#1d2422'; x.globalAlpha = 0.35; x.lineWidth = 3;
+  for (let i = 0; i <= 512; i += 64) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, 512); x.stroke(); }
+  x.globalAlpha = 0.18; x.lineWidth = 1.2; for (let i = 0; i < 40; i++) { const px = rnd() * 512, py = rnd() * 512; x.beginPath(); x.moveTo(px, py); x.lineTo(px + 2, py + 40 + rnd() * 50); x.stroke(); }
+  const f = new THREE.Mesh(new THREE.PlaneGeometry(9, 7), toon('#ffffff', { map: tex(c, [5, 4]), hatch: 0 })); f.rotation.x = -Math.PI / 2; add(room, f, 0, 0, 0.5); }
+{ const [c, x] = canvas(256, 256); x.fillStyle = '#f2ede1'; x.fillRect(0, 0, 256, 256); x.strokeStyle = '#d6ccb6'; x.lineWidth = 2; for (let i = 0; i < 256; i += 32) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, 256); x.stroke(); }
+  add(room, new THREE.Mesh(new THREE.PlaneGeometry(9, 4.2), toon('#ffffff', { map: tex(c, [9, 4]), hatch: 0 })), 0, 2.1, -2.2);
+  const side = new THREE.Mesh(new THREE.PlaneGeometry(7, 4.2), toon('#ffffff', { map: tex(c, [7, 4]), hatch: 0.4 })); side.rotation.y = Math.PI / 2; add(room, side, -2.6, 2.1, 1.3);
+  add(room, outlined(new THREE.BoxGeometry(9, 0.12, 0.04), toon('#d8cbb0', { hatch: 0 }), 0.004), 0, 0.06, -2.18); }
+// the window: frame, glass full of daylight, sill, rod, two curtains with folds
+const win = new THREE.Group(); add(room, win, -1.05, 1.75, -2.17);
+const curtains = [];
+{ const fm = toon('#f7f4ee', { hatch: 0.3 });
+  for (const [w, h, x, y] of [[1.25, 0.07, 0, 0.72], [1.25, 0.07, 0, -0.72], [0.07, 1.5, -0.6, 0], [0.07, 1.5, 0.6, 0], [0.04, 1.4, 0, 0], [1.2, 0.04, 0, 0.05]]) add(win, outlined(new THREE.BoxGeometry(w, h, 0.06), fm, 0.004), x, y, 0.03);
+  const [c, x] = canvas(256, 256); const g = x.createLinearGradient(0, 0, 0, 256); g.addColorStop(0, '#bfe4f2'); g.addColorStop(1, '#fbf3d6'); x.fillStyle = g; x.fillRect(0, 0, 256, 256);
+  add(win, new THREE.Mesh(new THREE.PlaneGeometry(1.18, 1.42), new THREE.MeshBasicMaterial({ map: tex(c) })), 0, 0, 0.0);
+  add(win, outlined(new THREE.BoxGeometry(1.45, 0.06, 0.2), toon('#f7f4ee', { hatch: 0.3 }), 0.004), 0, -0.78, 0.09);
+  add(win, outlined(new THREE.CylinderGeometry(0.018, 0.018, 1.9, 10).rotateZ(Math.PI / 2), toon('#5a4636'), 0.004), 0, 0.92, 0.14);
+  for (const sx of [-1, 1]) {
+    const geo = new THREE.PlaneGeometry(0.42, 1.75, 24, 1); const p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) p.setZ(i, Math.sin(p.getX(i) * 38) * 0.035);
+    geo.computeVertexNormals();
+    curtains.push(add(win, new THREE.Mesh(geo, toon('#e08a5e', { side: THREE.DoubleSide, freq: 120 })), sx * 0.78, 0.05, 0.13));
+  } }
+// a shaft of daylight from the window, with dust drifting in it
+const shaft = (() => { const [c, x] = canvas(64, 256); const g = x.createLinearGradient(0, 0, 0, 256); g.addColorStop(0, 'rgba(255,246,214,0.5)'); g.addColorStop(1, 'rgba(255,246,214,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 256);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 3.2), new THREE.MeshBasicMaterial({ map: tex(c), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  m.position.set(-0.6, 1.1, -1.3); m.rotation.set(-0.55, 0.35, 0.5); room.add(m); return m; })();
+const dust = (() => { const n = 90, p = new Float32Array(n * 3); for (let i = 0; i < n; i++) { p[i * 3] = -1.3 + rnd() * 1.4; p[i * 3 + 1] = 0.3 + rnd() * 1.8; p[i * 3 + 2] = -1.9 + rnd() * 1.6; }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  const pts = new THREE.Points(g, new THREE.PointsMaterial({ color: '#fff6dc', size: 0.012, transparent: true, opacity: 0.8, depthWrite: false })); room.add(pts); return pts; })();
+// the bar shelf with bottles of every shape
+const shelf = new THREE.Group(); add(room, shelf, 1.05, 1.55, -2.05);
+{ add(shelf, outlined(new THREE.BoxGeometry(1.3, 0.05, 0.28), toon('#b98352'), 0.004), 0, 0, 0.1);
+  for (const sx of [-0.55, 0.55]) add(shelf, outlined(new THREE.BoxGeometry(0.04, 0.18, 0.2), toon('#8f6340'), 0.003), sx, -0.11, 0.06);
+  const BOT = [['#7bb7a2', -0.5, 0.32, 0.045], ['#e3b341', -0.36, 0.26, 0.05], ['#9b6fb0', -0.06, 0.36, 0.04], ['#d8714f', 0.12, 0.24, 0.055], ['#6aa0c8', 0.3, 0.34, 0.042], ['#a7c96a', 0.47, 0.28, 0.048]];
+  for (const [col, bx, bh, r] of BOT) {
+    const pts = [[0, 0], [r, 0], [r, bh * 0.62], [r * 0.45, bh * 0.78], [r * 0.32, bh * 0.82], [r * 0.32, bh], [0, bh]].map(([a, b]) => new THREE.Vector2(a, b));
+    add(shelf, outlined(new THREE.LatheGeometry(pts, 18), toon(col, { freq: 160 }), 0.003), bx, 0.025, 0.1);
+  } }
+// the sofa: seat, back, arms, cushions — rounded solids
+const sofa = new THREE.Group(); add(room, sofa, -1.15, 0, -1.15);
+function rbox(w, h, d, r) { const s = new THREE.Shape(); s.moveTo(-w / 2 + r, -h / 2); s.lineTo(w / 2 - r, -h / 2); s.quadraticCurveTo(w / 2, -h / 2, w / 2, -h / 2 + r); s.lineTo(w / 2, h / 2 - r); s.quadraticCurveTo(w / 2, h / 2, w / 2 - r, h / 2); s.lineTo(-w / 2 + r, h / 2); s.quadraticCurveTo(-w / 2, h / 2, -w / 2, h / 2 - r); s.lineTo(-w / 2, -h / 2 + r); s.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + r, -h / 2);
+  const g = new THREE.ExtrudeGeometry(s, { depth: d - 2 * r * 0.6, bevelEnabled: true, bevelThickness: r * 0.6, bevelSize: r * 0.6, bevelSegments: 3, curveSegments: 6 }); g.translate(0, 0, -(d - 2 * r * 0.6) / 2); g.computeVertexNormals(); return g; }
+{ const s1 = toon('#7fa99a', { freq: 110 }), s2 = toon('#8fb9aa', { freq: 110 });
+  add(sofa, outlined(rbox(1.9, 0.26, 0.8, 0.06), s1), 0, 0.3, 0);
+  add(sofa, outlined(rbox(1.9, 0.5, 0.22, 0.07), s1), 0, 0.62, -0.32);
+  for (const sx of [-1.02, 1.02]) add(sofa, outlined(rbox(0.2, 0.42, 0.86, 0.07), s1), sx, 0.42, 0.0);
+  for (const sx of [-0.45, 0.45]) add(sofa, outlined(rbox(0.86, 0.12, 0.66, 0.05), s2), sx, 0.49, 0.04);
+  for (const sx of [-0.95, 0.95]) for (const sz of [-0.32, 0.32]) add(sofa, outlined(new THREE.CylinderGeometry(0.025, 0.02, 0.18, 8), toon('#3a3330'), 0.003), sx, 0.09, sz); }
+// the floor lamp: base, pole, shade glowing warm
+const lamp = new THREE.Group(); add(room, lamp, 1.45, 0, -0.95);
+{ add(lamp, outlined(new THREE.CylinderGeometry(0.16, 0.18, 0.04, 24), toon('#3a3330'), 0.004), 0, 0.02, 0);
+  add(lamp, outlined(new THREE.CylinderGeometry(0.014, 0.014, 1.55, 10), toon('#3a3330'), 0.004), 0, 0.8, 0);
+  add(lamp, outlined(new THREE.LatheGeometry([[0.26, 0], [0.14, 0.3]].map(([a, b]) => new THREE.Vector2(a, b)), 28).translate(0, -0.15, 0), toon('#f6d98a', { side: THREE.DoubleSide, glow: 0.35 }), 0.005), 0, 1.62, 0);
+  const [c, x] = canvas(128, 128); const g = x.createRadialGradient(64, 64, 4, 64, 64, 64); g.addColorStop(0, 'rgba(255,226,150,0.6)'); g.addColorStop(1, 'rgba(255,226,150,0)'); x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex(c), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })); glow.scale.set(1.1, 1.1, 1); glow.position.set(0, 1.5, 0); lamp.add(glow); }
+// the rug
+{ const [c, x] = canvas(512, 256); x.fillStyle = '#c96f52'; x.beginPath(); x.ellipse(256, 128, 250, 124, 0, 0, 7); x.fill();
+  x.strokeStyle = '#f2d6a0'; x.lineWidth = 10; for (const r of [0.8, 0.6]) { x.beginPath(); x.ellipse(256, 128, 250 * r, 124 * r, 0, 0, 7); x.stroke(); }
+  x.strokeStyle = '#1d2422'; x.lineWidth = 4; x.beginPath(); x.ellipse(256, 128, 248, 122, 0, 0, 7); x.stroke();
+  const rug = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 1.0), new THREE.MeshBasicMaterial({ map: tex(c), transparent: true })); rug.rotation.x = -Math.PI / 2; add(room, rug, 0.1, 0.005, 0.25); }
+
+/* ================= the house plant: a pot, stems, broad leaves (the House plant logo's own leaf) ================= */
+const plant = new THREE.Group(); add(room, plant, 0.05, 0, -0.35);
+{ const pts = [[0, 0], [0.2, 0], [0.23, 0.04], [0.27, 0.42], [0.3, 0.44], [0.3, 0.5], [0.26, 0.5], [0.24, 0.46], [0, 0.46]].map(([a, b]) => new THREE.Vector2(a, b));
+  add(plant, outlined(new THREE.LatheGeometry(pts, 32), toon('#d98c62', { freq: 120 }), 0.005), 0, 0, 0);
+  add(plant, new THREE.Mesh(new THREE.CircleGeometry(0.25, 24).rotateX(-Math.PI / 2), toon('#4a3a2c', { hatch: 0 })), 0, 0.465, 0); }
+const LEAF = (() => { const [c, x] = canvas(512, 256); x.translate(16, 128); x.scale(3.1, 3.1);
   const leaf = new Path2D('M0,0 C18,-58 104,-66 150,0 C104,62 18,56 0,0Z');
-  x.fillStyle = (() => { const g = x.createLinearGradient(0, -40, 0, 40); g.addColorStop(0, light); g.addColorStop(1, fill); return g; })(); x.fill(leaf);
-  x.save(); x.clip(leaf); x.translate(-16 / 3.1, -128 / 3.1); hatch(x, 170, 80, 3.2, -0.6, 0.55, 0.55); x.restore();
-  x.lineJoin = 'round'; x.strokeStyle = INK; x.lineWidth = 1.5; x.stroke(leaf);
-  x.lineWidth = 1.1; x.beginPath(); x.moveTo(4, 0); x.bezierCurveTo(50, -4, 100, -3, 146, 0); x.stroke();
-  x.lineWidth = 0.75; for (let i = 0; i < 6; i++) { const vx = 22 + i * 20; x.beginPath(); x.moveTo(vx, -1); x.lineTo(vx + 16, -16 + i * 1.2); x.moveTo(vx, 1); x.lineTo(vx + 16, 16 - i * 1.2); x.stroke(); }
-  return c;
+  x.fillStyle = '#ffffff'; x.fill(leaf);
+  x.save(); x.clip(leaf); x.globalAlpha = 0.22; x.strokeStyle = '#1d2422'; x.lineWidth = 0.55; const H = new Path2D();
+  for (let i = -60; i < 200; i += 3.2) { H.moveTo(i, -60); H.lineTo(i + 40, 0); } x.stroke(H); x.restore();
+  x.lineJoin = 'round'; x.strokeStyle = '#1d2422'; x.lineWidth = 1.8; x.stroke(leaf);
+  x.lineWidth = 1.2; x.beginPath(); x.moveTo(4, 0); x.bezierCurveTo(50, -4, 100, -3, 146, 0); x.stroke();
+  x.lineWidth = 0.8; for (let i = 0; i < 6; i++) { const vx = 22 + i * 20; x.beginPath(); x.moveTo(vx, -1); x.quadraticCurveTo(vx + 8, -8, vx + 18, -17 + i * 1.2); x.moveTo(vx, 1); x.quadraticCurveTo(vx + 8, 8, vx + 18, 17 - i * 1.2); x.stroke(); }
+  return tex(c); })();
+const LG = (() => { const g = new THREE.PlaneGeometry(1, 0.5, 16, 8); g.translate(0.5, 0, 0); const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) { const u = p.getX(i), v = p.getY(i); p.setZ(i, -1.1 * v * v + 0.18 * Math.sin(u * Math.PI) - 0.12 * u * u); }   // cupped, arched, the tip dipping
+  g.computeVertexNormals(); return g; })();
+const leaves = [], stems = [];
+const GREENS = ['#4f9a6c', '#3f8a62', '#5daa74', '#468f66'], CAMO = '#4f9a6c';
+const crown = new THREE.Group(); crown.position.set(0, 0.46, 0); plant.add(crown);
+for (let i = 0; i < 9; i++) {
+  const a = (i / 9) * Math.PI * 2 + rnd() * 0.4, lean = 0.18 + rnd() * 0.28, top = 0.75 + rnd() * 0.65;
+  const end = new THREE.Vector3(Math.cos(a) * lean, top, Math.sin(a) * lean * 0.8);
+  const curve = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 0), new THREE.Vector3(end.x * 0.3, top * 0.45, end.z * 0.3), end]);
+  const st = outlined(new THREE.TubeGeometry(curve, 24, 0.014 + rnd() * 0.008, 8, false), toon('#5f9e5a', { freq: 140 }), 0.003); crown.add(st); stems.push(st);
+  for (let j = 0; j < 4; j++) {
+    const m = new THREE.Mesh(LG, toon(GREENS[(i + j) % 4], { map: LEAF, side: THREE.DoubleSide, freq: 140 }));
+    m.position.copy(curve.getPoint(0.55 + j * 0.15)); m.scale.setScalar(0.28 + rnd() * 0.2);
+    m.rotation.set(-0.3 + rnd() * 0.6, a + (j % 2 ? 0.9 : -0.9) + rnd() * 0.5, 0.35 + rnd() * 0.5, 'YXZ');
+    m.userData = { rz: m.rotation.z, rx: m.rotation.x, ph: rnd() * 6.28 }; crown.add(m); leaves.push(m);
+  }
 }
-const LEAF_TEX = [leafCanvas('#3f7a5a', '#8fd0a8'), leafCanvas('#2f6b52', '#7cc29b'), leafCanvas('#4d8a5c', '#a8dcb2')].map(tex);
-const leafGeo = new THREE.PlaneGeometry(1, 0.5); leafGeo.translate(0.5, 0, 0);   // pivot at the stalk end
 
-/* ---------- the plant: thick stems, branches, broad leaves; its pot stands in the room ---------- */
-const plant = new THREE.Group(); scene.add(plant);
-const leaves = [];
-function stem(x0, y0, x1, y1, w, z) {
-  const len = Math.hypot(x1 - x0, y1 - y0), [c, x] = canvas(64, 512);
-  x.fillStyle = luminous(x, 64, 512, '#7fbf86', '#3f7a5a'); x.fillRect(14, 0, 36, 512);
-  hatch(x, 64, 512, 5, 0.4, 0.8, 0.35); x.clearRect(0, 0, 14, 512); x.clearRect(50, 0, 14, 512);
-  x.strokeStyle = INK; x.lineWidth = 3; x.beginPath(); x.moveTo(15, 0); x.lineTo(15, 512); x.moveTo(49, 0); x.lineTo(49, 512); x.stroke();
-  const m = panel(c, w, len); m.position.set((x0 + x1) / 2, (y0 + y1) / 2, z); m.rotation.z = Math.atan2(y1 - y0, x1 - x0) - Math.PI / 2; plant.add(m); return m;
-}
-let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-stem(0, -1.6, -0.15, 0.4, 0.09, -0.05); stem(0.02, -1.6, 0.35, 0.2, 0.08, -0.12); stem(-0.05, -1.4, -0.55, 0.05, 0.07, -0.2);
-stem(0.1, -1.2, 0.7, -0.2, 0.06, -0.25); stem(-0.1, -1.0, -0.8, -0.35, 0.06, 0.02);
-for (let i = 0; i < 34; i++) {
-  const m = new THREE.Mesh(leafGeo, new THREE.MeshBasicMaterial({ map: LEAF_TEX[i % 3], transparent: true, depthWrite: false, side: THREE.DoubleSide }));
-  const a = rnd() * Math.PI * 2, r = 0.25 + rnd() * 0.85;
-  m.position.set(Math.cos(a) * r * 0.9, -0.15 + Math.sin(a) * r * 0.6, -0.45 + rnd() * 0.75);
-  m.rotation.z = a + (rnd() - 0.5) * 0.8; m.scale.setScalar(0.55 + rnd() * 0.45);
-  m.userData = { rz: m.rotation.z, ph: rnd() * 6.28 }; plant.add(m); leaves.push(m);
-}
-/* the pot */
-{ const [c, x] = canvas(256, 256); x.fillStyle = luminous(x, 256, 256, '#e7b28a', '#b9714c'); x.beginPath(); x.moveTo(30, 20); x.lineTo(226, 20); x.lineTo(196, 240); x.lineTo(60, 240); x.closePath(); x.fill();
-  x.save(); x.clip(); hatch(x, 256, 256, 6, 0.8, 1, 0.35); x.restore(); x.strokeStyle = INK; x.lineWidth = 5; x.stroke(); x.lineWidth = 3; x.beginPath(); x.moveTo(30, 48); x.lineTo(226, 48); x.stroke();
-  const pot = panel(c, 0.9, 0.9); pot.position.set(0, -2.0, 0.05); plant.add(pot); }
-
-/* ---------- Kithe's K, camouflaged: the same four shapes as the Kithe logo, in the leaves' greens with ink lines ---------- */
+/* ================= Kithe's K among the leaves: the four logo shapes, solid, in the leaves' green, its ink line always on ================= */
 const S = 200, CX = 512, CY = 511.5, mx = v => (v - CX) / S, my = v => (CY - v) / S;
 function roundedRect(x0, y0, x1, y1, r) { const s = new THREE.Shape(); s.moveTo(x0 + r.tl, y1); s.lineTo(x1 - r.tr, y1); if (r.tr) s.quadraticCurveTo(x1, y1, x1, y1 - r.tr); else s.lineTo(x1, y1); s.lineTo(x1, y0 + r.br); if (r.br) s.quadraticCurveTo(x1, y0, x1 - r.br, y0); else s.lineTo(x1, y0); s.lineTo(x0 + r.bl, y0); if (r.bl) s.quadraticCurveTo(x0, y0, x0, y0 + r.bl); else s.lineTo(x0, y0); s.lineTo(x0, y1 - r.tl); if (r.tl) s.quadraticCurveTo(x0, y1, x0 + r.tl, y1); else s.lineTo(x0, y1); s.closePath(); return s; }
 function petal(tip, corner, c1, c2) { const s = new THREE.Shape(); s.moveTo(tip[0], tip[1]); s.quadraticCurveTo(c1[0], c1[1], corner[0], corner[1]); s.quadraticCurveTo(c2[0], c2[1], tip[0], tip[1]); s.closePath(); return s; }
 const RR = 70 / S, RB = 55 / S, RS = 8 / S, KL = mx(360), KM = mx(468), KT = my(363), KB = my(660);
-// Kithe's own colours (kithe_shapes.json): upper stem, lower stem, upper leaf, lower leaf
-const KPARTS = [
+const KPARTS = [   // Kithe's own colours: upper stem, lower stem, upper leaf, lower leaf
   { s: roundedRect(KL, 0, KM, KT, { tl: RS, tr: RR, br: 0, bl: 0 }), c: '#228794' },
   { s: roundedRect(KL, KB, KM, 0, { tl: 0, tr: 0, br: RR, bl: RB }), c: '#175a74' },
   { s: petal([KM, 0], [mx(668), KT], [mx(668), 0], [KM, KT]), c: '#29bc8d' },
   { s: petal([KM, 0], [mx(668), KB], [mx(668), 0], [KM, KB]), c: '#1f8e86' },
 ];
-const CAMO = new THREE.Color('#4d8a5c');
 const kGroup = new THREE.Group(), kIn = new THREE.Group();
-const kMats = KPARTS.map(p => {
-  const g = new THREE.ExtrudeGeometry(p.s, { depth: 0.08, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.012, bevelSegments: 2, curveSegments: 18 });
-  const m = new THREE.MeshLambertMaterial({ color: CAMO.clone() }); const mesh = new THREE.Mesh(g, m); kIn.add(mesh);
-  // the ink contour stays all through (a slightly bigger dark copy behind it)
-  const ink = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: INK, side: THREE.BackSide })); ink.scale.setScalar(1.035); ink.position.z = -0.004; kIn.add(ink);
-  return { m, to: new THREE.Color(p.c) };
-});
+const kMats = KPARTS.map(p => { const g = new THREE.ExtrudeGeometry(p.s, { depth: 0.1, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 3, curveSegments: 20 }); g.computeVertexNormals();
+  const mat = toon(CAMO, { freq: 60 }); kIn.add(outlined(g, mat, 0.012)); return { mat, from: new THREE.Color(CAMO), to: new THREE.Color(p.c) }; });
 { const bb = new THREE.Box3().setFromObject(kIn), c = bb.getCenter(new THREE.Vector3()); kIn.position.set(-c.x, -c.y, -c.z); }
-kGroup.add(kIn); kGroup.scale.setScalar(0.42); kGroup.position.set(0.05, 0.05, 0.12); plant.add(kGroup);
+kGroup.add(kIn); kGroup.scale.setScalar(0.13); crown.add(kGroup); kGroup.position.set(0.02, 0.95, 0.2);
 
-/* ---------- KITHE PRESENTS ---------- */
-const word = (() => { const [c, x] = canvas(1024, 160); x.font = '600 84px Georgia, "Times New Roman", serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
-  x.fillStyle = INK; x.fillText(ES ? 'KITHE PRESENTA' : 'KITHE PRESENTS', 512, 84); const m = panel(c, 1.05, 0.165); m.position.set(0, -0.5, 0.35); m.material.opacity = 0; scene.add(m); return m; })();
+/* ================= KITHE PRESENTS ================= */
+const word = (() => { const [c, x] = canvas(1024, 180); x.font = '500 92px Georgia, "Times New Roman", serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.letterSpacing = '10px'; x.fillStyle = '#1d2422'; x.fillText(ES ? 'KITHE PRESENTA' : 'KITHE PRESENTS', 512, 92);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.088), new THREE.MeshBasicMaterial({ map: tex(c), transparent: true, opacity: 0, depthTest: false })); m.renderOrder = 10; scene.add(m); return m; })();
 
-/* ---------- the room, drawn in the same ink: bar shelf with bottles, window with curtains, sofa, floor lamp ---------- */
-const room = new THREE.Group(); room.visible = false; scene.add(room);
-function draw(w, h, fn) { const [c, x] = canvas(w, h); x.lineJoin = 'round'; x.lineCap = 'round'; fn(x, w, h); return c; }
-const wall = panel(draw(1024, 768, (x, w, h) => { x.fillStyle = luminous(x, w, h, '#f3efe6', '#e2ddd0'); x.fillRect(0, 0, w, h); hatch(x, w, h, 14, 1.2, 0.8, 0.12);
-  x.fillStyle = '#d9cfbd'; x.fillRect(0, h * 0.86, w, h * 0.14); x.strokeStyle = INK; x.lineWidth = 4; x.beginPath(); x.moveTo(0, h * 0.86); x.lineTo(w, h * 0.86); x.stroke(); }), 22, 16.5);
-wall.renderOrder = -2; wall.position.set(0, 0.3, -3.2); room.add(wall);
-const windowP = panel(draw(512, 640, (x, w, h) => {
-  x.fillStyle = luminous(x, w, h, '#cfe9f2', '#f4f1d8'); x.fillRect(90, 60, 332, 460); x.strokeStyle = INK; x.lineWidth = 9; x.strokeRect(90, 60, 332, 460);
-  x.lineWidth = 5; x.beginPath(); x.moveTo(256, 60); x.lineTo(256, 520); x.moveTo(90, 290); x.lineTo(422, 290); x.stroke();
-  for (const sx of [20, 382]) { x.fillStyle = luminous(x, w, h, '#e9a07a', '#c9734f'); x.beginPath(); x.moveTo(sx, 30); x.lineTo(sx + 110, 30); x.quadraticCurveTo(sx + 70, 330, sx + 90, 620); x.lineTo(sx, 620); x.closePath(); x.fill();
-    x.save(); x.clip(); hatch(x, w, h, 7, 0.1, 1, 0.3); x.restore(); x.lineWidth = 4; x.stroke(); }
-  x.lineWidth = 6; x.beginPath(); x.moveTo(0, 30); x.lineTo(512, 30); x.stroke(); }), 2.0, 2.5);
-windowP.position.set(-2.0, 1.1, -3.0); room.add(windowP);
-const shelf = panel(draw(512, 512, (x, w, h) => {
-  x.fillStyle = luminous(x, w, h, '#c99a6b', '#8f6340'); x.fillRect(20, 300, 472, 36); x.strokeStyle = INK; x.lineWidth = 5; x.strokeRect(20, 300, 472, 36);
-  const B = [['#7bb7a2', 60, 150], ['#e3b341', 140, 120], ['#9b6fb0', 230, 170], ['#d8714f', 320, 130], ['#6aa0c8', 410, 160]];
-  for (const [col, bx, bh] of B) { x.fillStyle = col; x.beginPath(); x.moveTo(bx - 26, 300); x.lineTo(bx - 26, 300 - bh + 40); x.quadraticCurveTo(bx - 26, 300 - bh + 10, bx - 9, 300 - bh); x.lineTo(bx - 9, 300 - bh - 46); x.lineTo(bx + 9, 300 - bh - 46); x.lineTo(bx + 9, 300 - bh); x.quadraticCurveTo(bx + 26, 300 - bh + 10, bx + 26, 300 - bh + 40); x.lineTo(bx + 26, 300); x.closePath(); x.fill();
-    x.save(); x.clip(); hatch(x, w, h, 6, -0.5, 1, 0.3); x.restore(); x.lineWidth = 4; x.stroke(); x.fillStyle = 'rgba(255,255,255,.55)'; x.fillRect(bx - 18, 300 - bh + 40, 6, bh - 60); } }), 2.2, 2.2);
-shelf.position.set(1.9, 1.2, -2.6); room.add(shelf);
-const sofa = panel(draw(1024, 512, (x, w, h) => {
-  x.fillStyle = luminous(x, w, h, '#8fb3a6', '#5b8578'); const P = new Path2D('M80,170 Q80,90 170,90 L854,90 Q944,90 944,170 L944,300 L990,300 Q1010,300 1010,330 L1010,440 L14,440 L14,330 Q14,300 40,300 L80,300 Z'); x.fill(P);
-  x.save(); x.clip(P); hatch(x, w, h, 7, 0.9, 1.1, 0.28); x.restore(); x.strokeStyle = INK; x.lineWidth = 6; x.stroke(P);
-  x.lineWidth = 4; x.beginPath(); x.moveTo(80, 300); x.lineTo(944, 300); x.moveTo(512, 300); x.lineTo(512, 440); x.stroke();
-  x.fillStyle = '#2a2622'; x.fillRect(60, 440, 40, 50); x.fillRect(924, 440, 40, 50); }), 3.6, 1.8);
-sofa.position.set(-1.6, -1.55, -1.6); room.add(sofa);
-const lamp = panel(draw(256, 1024, (x, w, h) => { x.strokeStyle = INK; x.lineWidth = 8; x.beginPath(); x.moveTo(128, 200); x.lineTo(128, 960); x.stroke();
-  x.fillStyle = '#3a3330'; x.beginPath(); x.ellipse(128, 975, 80, 20, 0, 0, 7); x.fill(); x.stroke();
-  x.fillStyle = luminous(x, w, h, '#fff0b8', '#f2c76b'); x.beginPath(); x.moveTo(60, 200); x.lineTo(196, 200); x.lineTo(166, 60); x.lineTo(90, 60); x.closePath(); x.fill(); x.save(); x.clip(); hatch(x, w, h, 6, 0.3, 1, 0.25); x.restore(); x.lineWidth = 6; x.stroke(); }), 0.7, 2.8);
-lamp.position.set(2.7, -0.6, -1.9); room.add(lamp);
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 24), new THREE.MeshBasicMaterial({ map: tex(draw(512, 512, (x, w, h) => { x.fillStyle = '#d8c7aa'; x.fillRect(0, 0, w, h); x.strokeStyle = INK; x.globalAlpha = 0.25; x.lineWidth = 2; for (let i = 0; i < w; i += 64) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, h); x.stroke(); } })) }));
-floor.material.depthWrite = false; floor.renderOrder = -1;   // drawn first, underneath everything (it covered the sofa)
-floor.rotation.x = -Math.PI / 2; floor.position.set(0, -2.45, 0); room.add(floor);
-
-/* ---------- the animals: only Sombra's art exists; the others are simple ink placeholders (eyes, beak, coil, tail) ---------- */
-function eyesCanvas(col, r, gap) { return draw(256, 128, (x) => { for (const ex of [128 - gap, 128 + gap]) { x.fillStyle = col; x.strokeStyle = INK; x.lineWidth = 5; x.beginPath(); x.ellipse(ex, 64, r, r * 0.75, 0, 0, 7); x.fill(); x.stroke(); x.fillStyle = '#111'; x.beginPath(); x.ellipse(ex, 64, r * 0.25, r * 0.6, 0, 0, 7); x.fill(); x.fillStyle = '#fff'; x.beginPath(); x.arc(ex - r * 0.3, 52, r * 0.18, 0, 7); x.fill(); } }); }
-const pico = panel(draw(256, 256, (x) => { x.fillStyle = '#e3b341'; x.strokeStyle = INK; x.lineWidth = 5; x.beginPath(); x.moveTo(40, 120); x.quadraticCurveTo(150, 60, 236, 130); x.quadraticCurveTo(150, 150, 40, 150); x.closePath(); x.fill(); x.stroke();
-  x.fillStyle = '#d8714f'; x.beginPath(); x.moveTo(200, 120); x.quadraticCurveTo(236, 124, 236, 130); x.lineTo(200, 138); x.fill(); x.fillStyle = '#222'; x.beginPath(); x.arc(30, 130, 26, 0, 7); x.fill(); x.fillStyle = '#7bd0e8'; x.beginPath(); x.arc(26, 124, 9, 0, 7); x.fill(); }), 0.42, 0.42);
-const lupa = panel(eyesCanvas('#f2a93b', 34, 46), 0.42, 0.21);
-const rizo = panel(draw(256, 256, (x) => { x.strokeStyle = '#3e9a57'; x.lineWidth = 22; x.beginPath(); for (let a = 0; a < 16; a += 0.1) { const r = 18 + a * 6.4; x.lineTo(128 + Math.cos(a) * r, 128 + Math.sin(a) * r); } x.stroke();
-  x.strokeStyle = INK; x.lineWidth = 3; x.stroke(); x.strokeStyle = '#fff'; x.lineWidth = 3; x.setLineDash([6, 14]); x.stroke(); }), 0.5, 0.5);
-const sombra = panel(eyesCanvas('#ffd06a', 22, 30), 0.34, 0.17);
-const vitral = panel(draw(256, 256, (x) => { x.lineWidth = 14; x.strokeStyle = '#d65b8b'; x.beginPath(); x.moveTo(20, 30); x.lineTo(110, 120); for (let a = 0; a < 11; a += 0.1) { const r = 70 - a * 6; x.lineTo(150 + Math.cos(a + 3.6) * r, 150 + Math.sin(a + 3.6) * r); } x.stroke(); x.strokeStyle = INK; x.lineWidth = 2.5; x.stroke(); }), 0.5, 0.5);
-const animals = [
-  // name, panel, path (start -> end, room coordinates), its tell (what remains at the end)
-  { m: pico, a: [1.2, 1.55, -2.45], b: [2.15, 1.55, -2.45] },     // between the bottles
-  { m: lupa, a: [-2.6, 2.1, -2.9], b: [-1.6, 2.1, -2.9] },        // on the window frame
-  { m: rizo, a: [2.7, -1.6, -1.85], b: [2.7, 0.2, -1.85] },       // up the lamp stand
-  { m: sombra, a: [-2.6, -2.05, -1.3], b: [-1.5, -2.05, -1.3] },  // eye-shine under the sofa
-  { m: vitral, a: [-2.75, 0.4, -2.85], b: [-2.75, 1.1, -2.85] },  // spiral tail on the curtain
+/* ================= our animals ================= */
+// Sombra and Tapón painted from their sheets the Six Suns GP way (flanks = side view, face = front, rump = back), in the
+// same tones; the others are their new 3D bodies (standby wireframes) in their own colours until their paint exists.
+const PAINT_V = `varying vec3 vN; varying vec3 vO; varying vec3 vNm;
+  void main(){ vO = position; vNm = normal; vec4 w = modelMatrix * vec4(position, 1.0); vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }`;
+const PAINT_F = `
+  uniform sampler2D uMap; uniform vec4 uSide; uniform vec4 uFront; uniform vec4 uBack; uniform float uH; uniform float uW;
+  uniform vec3 uL; uniform vec3 uTo; uniform float uBlend; uniform float uOp;
+  varying vec3 vN; varying vec3 vO; varying vec3 vNm;
+  vec2 inBox(vec4 b, float u, float v){ return vec2(mix(b.x, b.z, clamp(u, 0.0, 1.0)), 1.0 - mix(b.y, b.w, clamp(v, 0.0, 1.0))); }
+  void main(){
+    float vv = 1.0 - vO.y / uH;
+    vec3 s = texture2D(uMap, inBox(uSide, vO.x + 0.5, vv)).rgb;
+    vec3 f = texture2D(uMap, inBox(uFront, vO.z / uW + 0.5, vv)).rgb;
+    vec3 b = texture2D(uMap, inBox(uBack, 0.5 - vO.z / uW, vv)).rgb;
+    vec3 m = normalize(vNm);
+    float ws = pow(abs(m.z) + 0.35 * abs(m.y), 6.0), wf = pow(max(-m.x, 0.0), 6.0), wb = pow(max(m.x, 0.0), 6.0);
+    vec3 own = (s * ws + f * wf + b * wb) / (ws + wf + wb + 0.00001);
+    float d = dot(normalize(vN), uL); float tone = d > 0.45 ? 1.05 : d > -0.05 ? 0.9 : 0.74;
+    gl_FragColor = vec4(mix(own * tone, uTo, uBlend), uOp);
+  }`;
+function loadBin(url) { return new Promise((ok, no) => { const r = new XMLHttpRequest(); r.open('GET', url); r.responseType = 'arraybuffer'; r.onload = () => r.response ? ok(r.response) : no(url); r.onerror = () => no(url); r.send(); }); }
+function loadText(url) { return new Promise((ok, no) => { const r = new XMLHttpRequest(); r.open('GET', url); r.onload = () => ok(r.responseText); r.onerror = () => no(url); r.send(); }); }
+function geoFrom(buf) { const f = new Float32Array(buf), n = f.length / 6, p = new Float32Array(n * 3), q = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { p.set(f.subarray(i * 6, i * 6 + 3), i * 3); q.set(f.subarray(i * 6 + 3, i * 6 + 6), i * 3); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('normal', new THREE.BufferAttribute(q, 3)); g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n * 2), 2)); return g; }
+// who, how big (length in m), where it moves (from -> to), how, what it blends into, its colour if unpainted
+const CAST = [
+  { n: 'pico',   len: 0.42, from: [0.72, 1.585, -1.95], to: [0.98, 1.585, -1.95], yaw: 0.3, hop: 0.03, blend: '#d9c4a4', col: '#2b2b2f' },
+  { n: 'trasto', len: 0.42, from: [-1.4, 0.995, -1.97], to: [-1.2, 0.995, -1.97], yaw: -0.4, hop: 0.01, blend: '#f2ede1', col: '#6b4b34' },
+  { n: 'lento',  len: 0.55, from: [-1.7, 2.62, -2.0], to: [-1.45, 2.62, -2.0], yaw: 0.2, hang: true, blend: '#e08a5e', col: '#8a7a62' },
+  { n: 'rizo',   len: 0.5,  from: [1.45, 0.02, -0.85], to: [1.45, 0.5, -0.85], yaw: 0, spin: 2.2, blend: '#e2c9a0', col: '#3e9a57' },
+  { n: 'sombra', len: 0.8,  from: [-0.3, 0.0, -0.75], to: [-0.08, 0.0, -0.6], yaw: -0.6, paint: true, blend: '#7fa99a', eyes: true },
+  { n: 'tapon',  len: 1.5,  from: [2.5, 0.0, -1.55], to: [1.6, 0.0, -1.55], yaw: 0.05, paint: true, walk: true, blend: '#f2ede1', eyes: true },
+  { n: 'caiman', len: 1.1,  from: [0.95, 0.006, 0.6], to: [0.6, 0.006, 0.48], yaw: 0.25, blend: '#c96f52', col: '#5d7140' },
 ];
-animals.forEach(an => { an.m.material.opacity = 0; an.m.scale.setScalar(1.5); room.add(an.m); });
-// a tall phone is narrow: the room's things stand closer together, so the camera can stay near and the animals read
-for (const c of [windowP, shelf, sofa, lamp]) c.position.x *= 0.62;
-animals.forEach(an => { an.a[0] *= 0.62; an.b[0] *= 0.62; });
+let castReady = 0;
+const eyeSprites = [];
+const EYE = (() => { const [c, x] = canvas(64, 64); const g = x.createRadialGradient(32, 32, 1, 32, 32, 32); g.addColorStop(0, 'rgba(255,240,170,1)'); g.addColorStop(0.35, 'rgba(255,214,110,0.8)'); g.addColorStop(1, 'rgba(255,214,110,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); return tex(c); })();
+for (const a of CAST) {
+  const base = 'animals/' + a.n;
+  Promise.all([loadBin(base + '.bin'), a.paint ? loadText(base + '.txt') : Promise.resolve('')]).then(([buf, txt]) => {
+    const geo = geoFrom(buf); let mat;
+    if (a.paint) {
+      const meta = {}; txt.split('\n').forEach(l => { const w = l.trim().split(/\s+/); if (w.length > 1) meta[w[0]] = w.slice(1).map(Number); });
+      const map = new THREE.TextureLoader().load(base + '.webp'); map.encoding = THREE.sRGBEncoding;
+      mat = new THREE.ShaderMaterial({ vertexShader: PAINT_V, fragmentShader: PAINT_F, transparent: true, uniforms: {
+        uMap: { value: map }, uSide: { value: new THREE.Vector4(...meta.side) }, uFront: { value: new THREE.Vector4(...meta.front) }, uBack: { value: new THREE.Vector4(...meta.back) },
+        uH: { value: meta.height[0] }, uW: { value: meta.width[0] }, uL: { value: LIGHT }, uTo: { value: new THREE.Color(a.blend) }, uBlend: { value: 0 }, uOp: { value: 1 } } });
+      if (meta.eyes) a.eyePts = [new THREE.Vector3(meta.eyes[0], meta.eyes[1], -meta.eyes[2]), new THREE.Vector3(meta.eyes[0], meta.eyes[1], meta.eyes[2])];
+    } else mat = toon(a.col, { to: a.blend, trans: true, freq: 220 });
+    const g = outlined(geo, mat, 0.012);
+    g.scale.setScalar(a.len); if (a.hang) g.rotation.z = Math.PI;   // the sloth hangs from the rod, upside down
+    g.rotation.y = a.yaw; g.position.set(...a.from); g.visible = false; room.add(g); a.obj = g;
+    if (a.eyePts) for (const p of a.eyePts) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: EYE, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending })); s.scale.setScalar(0.06 / a.len); s.position.copy(p); g.add(s); eyeSprites.push(s); }
+    castReady++;
+  }).catch(() => { castReady++; });
+}
 
-/* ---------- the House plant logo lands: the plant in the room becomes the plant in the logo ---------- */
-const logo = (() => { const m = new THREE.Mesh(new THREE.PlaneGeometry(3.3, 1.04), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+/* ================= the House plant logo ================= */
+const logo = (() => { const m = new THREE.Mesh(new THREE.PlaneGeometry(3.3, 1.04), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthTest: false }));
   const img = new Image(); img.onload = () => { const [c, x] = canvas(1650, 520); x.drawImage(img, 0, 0, 1650, 520); m.material.map = tex(c); m.material.needsUpdate = true; }; img.src = 'logo.svg';
-  scene.add(m); return m; })();
+  m.renderOrder = 11; scene.add(m); return m; })();
 
-/* ---------- music: original Afrocumbia-style groove, real recorded instruments (the app plays them) ---------- */
-const BPM = 100, BEAT = 60 / BPM, E8 = BEAT / 2;
-const plan = [];
-function at(t, name, midi, vol) { plan.push({ t, name, midi, vol }); }
-// gaita (flute) melody in A minor pentatonic: an original line, call and answer
-const MEL = [[0.0, 76, 1.6], [2.0, 81, 0.9], [2.5, 79, 0.5], [3.0, 76, 0.9], [4.0, 74, 0.9], [4.5, 72, 0.5], [5.0, 69, 1.8],
-  [8.0, 76, 0.9], [8.5, 79, 0.5], [9.0, 81, 0.9], [10.0, 84, 0.9], [10.5, 81, 0.5], [11.0, 79, 1.0], [12.0, 81, 2.0],
-  [16.0, 84, 0.6], [16.5, 81, 0.6], [17.0, 79, 0.6], [17.5, 76, 0.6], [18.0, 79, 1.0], [19.0, 76, 1.0], [20.0, 81, 3.0]];
-MEL.forEach(([b, m]) => at(1.0 + b * BEAT, 'flute', m, 0.55));
-// bass tumbao: Am | E | Am | Dm E (roots and fifths on 1 and 3)
-const BASS = [[33, 40], [28, 35], [33, 40], [38, 40]];
-for (let bar = 0; bar < 5; bar++) { const [r, f] = BASS[bar % 4]; const t0 = 3.0 + bar * 4 * BEAT; if (t0 > 12.4) break; at(t0, 'bass', r, 0.7); at(t0 + 2 * BEAT, 'bass', f, 0.6); }
-// guacharaca (maracas) on every eighth, the "and" stronger; llamador (muted conga) on 2 and 4; tambora (cajón / kick) on 1;
-// alegre (open conga, bongo) answering, busier when the animals move (9-12 s)
-for (let t = 0.5; t < 12.4; t += E8) { const i = Math.round((t - 0.5) / E8), off = i % 2 === 1; at(t, 'maracas', 0, off ? 0.42 : 0.22); }
-for (let t = 3.0; t < 12.4; t += BEAT) { const i = Math.round((t - 3.0) / BEAT); if (i % 2 === 1) at(t, 'llamador', 0, 0.55); if (i % 4 === 0) at(t, 'tambora', 0, 0.75); if (i % 4 === 2) at(t, 'cajon', 0, 0.5); }
-[4.0, 4.5, 5.0, 5.5].forEach((t, k) => at(t, k % 2 ? 'bongo' : 'alegre', 0, 0.55));       // the K's colours come back, one hit each
-for (let t = 9.0; t < 12.0; t += E8) if (Math.random() < 0.45) at(t, Math.random() < 0.5 ? 'alegre' : 'bongo', 0, 0.35 + Math.random() * 0.25);
-at(12.6, 'alegre', 0, 0.6); at(12.6, 'bass', 33, 0.8); at(12.6, 'tambora', 0, 0.8); at(13.2, 'flute', 81, 0.5);   // the logo lands
+/* ================= music: Afrocumbia on real recorded instruments (CC0) ================= */
+// The cumbia pattern: guacharaca scraping three strokes a beat (long-short-short, the off-beat strongest), llamador
+// answering on every off-beat, tambora's bass on 1 with wooden taps on 2 and 4, the alegre talking back, the gaita (here
+// flute) singing with trills, a lower answering voice, and a modern Afrocumbia bass. 92 bpm, A minor. Original lines.
+const BPM = 92, B = 60 / BPM;
+const plan = []; const at = (t, name, midi, vol) => { if (t < END) plan.push({ t, name, midi, vol }); };
+const bar = b => 0.35 + b * 4 * B;
+const GROOVE_FROM = bar(1), GROOVE_TO = bar(5.4);
+for (let t = 0.35; t < GROOVE_TO; t += B) { at(t, 'maracas', 0, 0.26); at(t + B * 0.5, 'maracas2', 0, 0.42); at(t + B * 0.75, 'maracas', 0, 0.2); }
+const breakFrom = bar(2.9), breakTo = bar(3.25);   // a short break under KITHE PRESENTS
+for (let t = GROOVE_FROM; t < GROOVE_TO; t += B) {
+  const i = Math.round((t - GROOVE_FROM) / B), inBreak = t > breakFrom && t < breakTo;
+  if (!inBreak) at(t + B * 0.5, 'llamador', 0, 0.5);
+  if (!inBreak && i % 4 === 0) at(t, 'tambora', 0, 0.8);
+  if (!inBreak && i % 4 === 2) at(t + B * 0.5, 'low', 0, 0.55);
+  if (i % 2 === 1) at(t, 'cajon', 0, inBreak ? 0.6 : 0.38);
+}
+const ROOTS = [33, 33, 38, 40, 33, 33];
+for (let b = 1; b < 5.4; b++) { const r = ROOTS[Math.floor(b)], t = bar(b); if (t > breakFrom - 0.05 && t < breakTo) continue;
+  at(t, 'bass', r, 0.72); at(t + B * 1.5, 'bass', r + 7, 0.5); at(t + B * 2, 'bass', r, 0.62); at(t + B * 3.5, 'bass', r + (b % 2 ? 2 : 3), 0.45); }
+function trill(t, a, b, n, vol) { for (let k = 0; k < n; k++) at(t + k * 0.065, 'flute', k % 2 ? b : a, vol * (k ? 0.6 : 1)); }
+const CALL = [[0, 76, 1.5], [1.5, 79, 0.5], [2, 81, 1], [3, 79, 0.5], [3.5, 76, 0.5], [4, 74, 1], [5, 72, 0.5], [5.5, 74, 0.5], [6, 76, 2]];
+CALL.forEach(([bt, m, len]) => { const t = bar(0) + 0.2 + bt * B; if (len >= 1.5) trill(t, m, m + 2, 5, 0.55); else at(t, 'flute', m, 0.55); });
+[[8, 69], [8.5, 72], [9, 76], [10, 74]].forEach(([bt, m]) => at(bar(0) + 0.2 + bt * B, 'flute', m - 12, 0.4));   // the lower answer
+trill(breakFrom, 81, 83, 7, 0.6); at(breakFrom + 0.5, 'flute', 81, 0.5);
+for (let k = 0; k < 6; k++) at(breakTo - 0.32 + k * 0.055, 'alegre', 0, 0.25 + k * 0.06);
+const CALL2 = [[0, 81, 1], [1, 84, 0.5], [1.5, 83, 0.5], [2, 81, 1], [3, 79, 1], [4, 76, 0.5], [4.5, 78, 0.5], [5, 79, 1], [6, 76, 1.5]];
+CALL2.forEach(([bt, m, len]) => { const t = breakTo + bt * B; if (len >= 1.5) trill(t, m, m + 1, 5, 0.55); else at(t, 'flute', m, 0.55); });
+for (let t = breakTo; t < GROOVE_TO - 0.4; t += B / 2) { const s = Math.sin(t * 7.3) * 0.5 + 0.5; if (s > 0.55) at(t + B * 0.25 * (s > 0.8 ? 1 : 0), s > 0.75 ? 'alegre' : 'bongo', 0, 0.28 + 0.25 * s); }
+[4.0, 4.5, 5.0, 5.5].forEach(t => at(t, 'alegre', 0, 0.5));   // the K's colours coming back: one alegre slap each
+const land = GROOVE_TO; at(land, 'tambora', 0, 0.9); at(land, 'alegre', 0, 0.7); at(land, 'bass', 33, 0.85); trill(land + 0.05, 81, 83, 9, 0.55); at(land + 0.7, 'flute', 76, 0.45);
 plan.sort((a, b) => a.t - b.t);
 let planI = 0;
 
-/* ---------- timeline ---------- */
-const sm = (a, b, t) => { const x = Math.min(1, Math.max(0, (t - a) / (b - a))); return x * x * (3 - 2 * x); };
-const lerp = (a, b, k) => a + (b - a) * k;
+/* ================= timeline ================= */
 let t0 = null, done = false, skipping = false, frames = 0, worst = 0, last = 0;
-function finish() { if (done) return; done = true; K.stats(JSON.stringify({ frames, seconds: +(last).toFixed(2), fps: +(frames / Math.max(0.1, last)).toFixed(1), slowestMs: Math.round(worst * 1000), skipped: skipping })); K.done(); }
+function finish() { if (done) return; done = true; K.stats(JSON.stringify({ frames, seconds: +last.toFixed(2), fps: +(frames / Math.max(0.1, last)).toFixed(1), slowestMs: Math.round(worst * 1000), skipped: skipping, animals: castReady })); K.done(); }
 addEventListener('pointerdown', () => { if (skipping || done) return; skipping = true; K.skip(); document.getElementById('fade').style.opacity = 1; setTimeout(finish, 320); });
+const POSES = [   // [time, camera position, looking at]
+  [0.0, [0.12, 1.55, 0.42], [0.04, 1.42, -0.32]],
+  [6.0, [0.05, 1.5, 0.36], [0.04, 1.42, -0.32]],
+  [7.6, [0.06, 1.5, 0.4], [0.04, 1.42, -0.32]],
+  [9.6, [0.35, 1.45, 4.2], [0.0, 1.05, -1.0]],
+  [12.0, [-0.3, 1.35, 3.9], [0.05, 1.0, -1.0]],
+  [13.4, [0.0, 1.35, 1.6], [0.05, 1.15, -0.35]],
+  [14.4, [0.0, 1.35, 1.5], [0.05, 1.15, -0.35]],
+];
+const pv = new THREE.Vector3(), tv = new THREE.Vector3(), fwd = new THREE.Vector3();
+function camAt(t) { let i = 0; while (i < POSES.length - 2 && t > POSES[i + 1][0]) i++;
+  const [ta, pa, la] = POSES[i], [tb, pb, lb] = POSES[i + 1], k = sm(ta, tb, t);
+  pv.set(lerp(pa[0], pb[0], k), lerp(pa[1], pb[1], k), lerp(pa[2], pb[2], k)); tv.set(lerp(la[0], lb[0], k), lerp(la[1], lb[1], k), lerp(la[2], lb[2], k)); }
+function inFront(m, d, widthShare, w0, dy) { cam.getWorldDirection(fwd); m.position.copy(cam.position).addScaledVector(fwd, d); m.position.y += dy; m.quaternion.copy(cam.quaternion);
+  const hf = Math.atan(Math.tan(cam.fov * Math.PI / 360) * cam.aspect); m.scale.setScalar(widthShare * 2 * d * Math.tan(hf) / w0); }
 
 function frame(now) {
   if (done) return;
   requestAnimationFrame(frame);
   if (t0 === null) t0 = now;
-  // ?at=<seconds> freezes the picture at that moment (CC's checks on the laptop; the app never passes it)
-  const AT = Q.get('at'); const t = AT !== null ? +AT : CALM ? 13.6 : (now - t0) / 1000, dt = t - last; if (frames > 2 && dt > worst) worst = dt; last = t; frames++;
-  if (!MUTE) while (planI < plan.length && plan[planI].t <= t) { const p = plan[planI++]; K.note(p.name, p.midi, p.vol); }
-  // leaves sway left in the wind; the K first with them, then against them (2-4 s), then with them again
-  const wind = Math.sin(t * 1.6);
-  leaves.forEach(l => { l.rotation.z = l.userData.rz + 0.09 * wind + 0.03 * Math.sin(t * 2.3 + l.userData.ph); });
-  const against = sm(1.8, 2.4, t) * (1 - sm(3.8, 4.3, t));
-  kGroup.rotation.z = 0.08 * wind * (1 - 2 * against) + 0.0;
-  // the K's colours come back part by part (4-6 s), then blend back into the leaves (7.5-9 s)
-  kMats.forEach((p, i) => { const on = sm(4.0 + i * 0.5, 4.5 + i * 0.5, t) * (1 - sm(7.5, 8.6, t)); p.m.color.copy(CAMO).lerp(p.to, on); });
-  // KITHE PRESENTS
-  word.material.opacity = sm(6.0, 6.4, t) * (1 - sm(7.2, 7.6, t));
-  // camera: close-up, then the pull back that reveals the room, then toward the logo
-  const pull = sm(7.6, 9.2, t), toLogo = sm(12.0, 13.2, t);
-  room.visible = t > 7.4;
-  // fit the width of what matters to the screen (a tall phone is narrow): the K close-up, then the whole room
-  const hf = Math.atan(Math.tan(cam.fov * Math.PI / 360) * cam.aspect), fit = w => w / 2 / Math.tan(hf);
-  const zRoom = fit(4.3);
-  cam.position.set(lerp(0.05, 0, pull), lerp(0.05, -0.3, pull), lerp(fit(1.3) + 0.12, zRoom, pull) - 0.35 * zRoom * toLogo);
-  cam.lookAt(0, lerp(0.05, -0.35, pull), 0);
-  plant.scale.setScalar(lerp(1, 0.72, pull)); plant.position.set(lerp(0, 0.2, pull), lerp(0, 0.15, pull), lerp(0, -0.6, pull));
-  // animals move (9-12 s), freeze and blend until only their tells remain (12-13 s)
-  animals.forEach((an, i) => { const k = sm(9.0 + i * 0.15, 11.6, t); an.m.position.set(lerp(an.a[0], an.b[0], k), lerp(an.a[1], an.b[1], k), lerp(an.a[2], an.b[2], k));
-    const blendAway = sm(12.0, 12.9, t); const isTell = an.m === sombra || an.m === lupa;
-    an.m.material.opacity = sm(8.8 + i * 0.15, 9.3 + i * 0.15, t) * (isTell ? 1 - 0.5 * blendAway : 1 - blendAway); });
-  // the logo lands, the plant fades into it
-  // the logo lands just in front of the camera, sized to 86% of the screen's width
-  { const d = lerp(2.2, 1.8, sm(12.3, 13.0, t)); logo.position.set(cam.position.x, cam.position.y - 0.05, cam.position.z - d); logo.lookAt(cam.position);
-    logo.scale.setScalar(0.86 * 2 * d * Math.tan(hf) / 3.3); logo.material.opacity = sm(12.3, 13.0, t); }
-  room.children.forEach(c => { if (c.material && !animals.some(a => a.m === c)) { c.material.transparent = true; c.material.opacity = 1 - 0.55 * sm(12.4, 13.2, t); } });
+  const t = AT !== null ? +AT : CALM ? 13.9 : (now - t0) / 1000, dt = t - last; if (frames > 2 && dt > worst) worst = dt; last = t; frames++;
+  if (!MUTE && AT === null) while (planI < plan.length && plan[planI].t <= t) { const p = plan[planI++]; K.note(p.name, p.midi, p.vol); }
+  const wind = Math.sin(t * 1.5);
+  leaves.forEach(l => { l.rotation.z = l.userData.rz + 0.1 * wind + 0.04 * Math.sin(t * 2.1 + l.userData.ph); l.rotation.x = l.userData.rx + 0.05 * Math.sin(t * 1.3 + l.userData.ph); });
+  stems.forEach((s, i) => { s.rotation.z = 0.012 * wind * (1 + i % 3); });
+  const against = sm(1.8, 2.4, t) * (1 - sm(3.8, 4.4, t));
+  kGroup.rotation.z = 0.09 * wind * (1 - 2 * against); kGroup.rotation.y = 0.15 * Math.sin(t * 0.8);
+  kMats.forEach((p, i) => { const on = sm(4.0 + i * 0.5, 4.45 + i * 0.5, t) * (1 - sm(7.5, 8.7, t)); p.mat.uniforms.uCol.value.copy(p.from).lerp(p.to, on); });
+  camAt(t); cam.position.copy(pv); cam.lookAt(tv);
+  word.material.opacity = sm(6.0, 6.4, t) * (1 - sm(7.2, 7.6, t)); inFront(word, 0.55, 0.8, 0.5, -0.12);
+  shaft.material.opacity = 0.85 + 0.15 * Math.sin(t * 0.7);
+  { const p = dust.geometry.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, 0.3 + ((p.getY(i) - 0.3 + 0.0016) % 1.8)); p.needsUpdate = true; }
+  curtains.forEach((c, i) => { c.rotation.y = (i ? -1 : 1) * 0.04 * Math.sin(t * 1.1 + i); });
+  const blendK = sm(12.0, 12.9, t);
+  CAST.forEach((a, i) => { const g = a.obj; if (!g) return; g.visible = t > 8.2;
+    const k = sm(9.0 + i * 0.12, 11.8, t), moving = k > 0 && k < 1 ? 1 : 0;
+    g.position.set(lerp(a.from[0], a.to[0], k), lerp(a.from[1], a.to[1], k) + (a.hop ? Math.abs(Math.sin(t * 9)) * a.hop * moving : 0) + (a.walk ? Math.abs(Math.sin(t * 6)) * 0.015 * moving : 0), lerp(a.from[2], a.to[2], k));
+    if (a.spin) g.rotation.y = a.yaw + a.spin * k;
+    if (a.hang) g.rotation.x = 0.12 * Math.sin(t * 1.7);
+    g.userData.mat.uniforms.uBlend.value = 0.92 * blendK; g.userData.out.uniforms.uOp.value = 1 - 0.85 * blendK;
+  });
+  eyeSprites.forEach((s, i) => { s.material.opacity = sm(11.6, 12.4, t) * (0.6 + 0.4 * Math.sin(t * 5 + i)); });
+  { const k = sm(12.6, 13.4, t); logo.material.opacity = k; inFront(logo, 1.2, 0.9, 3.3, 0);
+    room.traverse(o => { const u = o.material && o.material.uniforms && o.material.uniforms.uOp; if (u) { o.material.transparent = true; u.value = Math.min(u.value, 1 - 0.75 * k); } }); }
   renderer.render(scene, cam);
   if (t >= END && !skipping && AT === null) finish();
 }
-// ?dbg=1 shows the room drawings flat on a page (CC's checks only)
-if (Q.get('dbg2')) { done = true; const out = []; for (const [n, m] of [['lamp', lamp], ['shelf', shelf], ['window', windowP], ['sofa', sofa], ['wall', wall]]) { const c = m.material.map.image, x = c.getContext('2d'); const px = (a, b) => Array.from(x.getImageData(a, b, 1, 1).data).join(','); out.push(n + ' ' + c.width + 'x' + c.height + ' corner=' + px(2, 2) + ' mid=' + px(c.width >> 1, c.height >> 1)); } document.title = out.join(' | '); }
-if (Q.get('dbg')) { done = true; document.body.innerHTML = ''; document.body.style.background = '#888';
-  for (const m of [lamp, shelf, windowP, sofa]) { const c = m.material.map.image; c.style.width = '90px'; c.style.margin = '4px'; c.style.background = 'repeating-linear-gradient(45deg,#ccc 0 10px,#fff 10px 20px)'; document.body.appendChild(c); } }
-else requestAnimationFrame(frame);
+requestAnimationFrame(frame);
 </script>
 </body></html>
