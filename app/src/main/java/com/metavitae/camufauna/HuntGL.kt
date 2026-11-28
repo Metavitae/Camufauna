@@ -37,6 +37,9 @@ class Kind(val name: String, val label: String, val realM: Float, val floorOnly:
     var h = 1f; var w = 0.5f                                   // body height and width, its length = 1
     var side = FloatArray(4); var front = FloatArray(4); var back = FloatArray(4)
     var eyeA = FloatArray(3); var eyeB = FloatArray(3)
+    /** painted = it brings its own paint (Hunyuan3D-2.1, art/painted_to_mesh.py): x y z nx ny nz u v, 32 bytes a vertex */
+    var painted = false
+    val stride get() = if (painted) 32 else 24
 }
 
 /** A hidden animal: a 3D body pinned to the room at its feet, turned to [yawDeg] (it stays put: walk around it). widthM = its length in metres. */
@@ -75,7 +78,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
     companion object {
         /** the cast in this Lab (real sizes = length, sheet poses): Sombra sits (0.8 m), Tapón stands (2 m, floor only) */
-        val KINDS = listOf(Kind("sombra", "Sombra", 0.8f, false), Kind("tapon", "Tapón", 2.0f, true))
+        val KINDS = listOf(Kind("sombra", "Sombra", 0.8f, false), Kind("tapon", "Tapón", 2.0f, true),
+            Kind("pico", "Pico", 0.5f, false))   // Pico: a toucan on his branch, 50 cm beak to tail (painted, Nov 28)
         const val MAX_ANIMALS = 5
     }
 
@@ -177,6 +181,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                         "front" -> k.front = v
                         "back" -> k.back = v
                         "eyes" -> { k.eyeA = floatArrayOf(v[0], v[1], -v[2]); k.eyeB = floatArrayOf(v[0], v[1], v[2]) }
+                        "eyes2" -> { k.eyeA = v.copyOfRange(0, 3); k.eyeB = v.copyOfRange(3, 6) }   // a head turned to one side
+                        "painted" -> k.painted = v[0] > 0.5f
                     }
                 }
             }.onFailure { Diary.note("${k.label} numbers failed: ${it.message}") }
@@ -197,7 +203,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             val bytes = a.assets.open("animals/${k.name}.mesh").use { it.readBytes() }
             k.body = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
                 put(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()); position(0) }
-            k.verts = bytes.size / 24
+            k.verts = bytes.size / k.stride
             Diary.note("${k.label} 3D body loaded: ${k.verts / 3} triangles")
         }.onFailure { shaderError = "3D body ${k.label}: ${it.message}"; Diary.note("${k.label} 3D body failed: ${it.message}") }
     }
@@ -501,15 +507,21 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         GLES20.glUniform1i(u("uCol"), 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTex); GLES20.glUniform1i(u("uCam"), 2)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE3); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthTex); GLES20.glUniform1i(u("uDepth"), 3)
-        val ap = GLES20.glGetAttribLocation(aniProg, "p"); val anrm = GLES20.glGetAttribLocation(aniProg, "n")
+        val ap = GLES20.glGetAttribLocation(aniProg, "p"); val anrm = GLES20.glGetAttribLocation(aniProg, "n"); val auv = GLES20.glGetAttribLocation(aniProg, "t")
         GLES20.glEnableVertexAttribArray(ap); GLES20.glEnableVertexAttribArray(anrm)
 
         val t = (SystemClock.uptimeMillis() - huntStartedAt) / 1000f
         // one kind at a time: its body, its paint and its numbers, then every animal of that kind
         for ((k, group) in live.groupBy { it.kind }) {
             val bd = k.body ?: continue
-            bd.position(0); GLES20.glVertexAttribPointer(ap, 3, GLES20.GL_FLOAT, false, 24, bd)
-            bd.position(3); GLES20.glVertexAttribPointer(anrm, 3, GLES20.GL_FLOAT, false, 24, bd); bd.position(0)
+            bd.position(0); GLES20.glVertexAttribPointer(ap, 3, GLES20.GL_FLOAT, false, k.stride, bd)
+            bd.position(3); GLES20.glVertexAttribPointer(anrm, 3, GLES20.GL_FLOAT, false, k.stride, bd)
+            if (auv >= 0) {
+                if (k.painted) { bd.position(6); GLES20.glVertexAttribPointer(auv, 2, GLES20.GL_FLOAT, false, k.stride, bd); GLES20.glEnableVertexAttribArray(auv) }
+                else { GLES20.glDisableVertexAttribArray(auv); GLES20.glVertexAttrib2f(auv, 0f, 0f) }
+            }
+            bd.position(0)
+            GLES20.glUniform1f(u("uPainted"), if (k.painted) 1f else 0f)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, k.tex)
             GLES20.glUniform4f(u("uSide"), k.side[0], k.side[1], k.side[2], k.side[3])
             GLES20.glUniform4f(u("uFront"), k.front[0], k.front[1], k.front[2], k.front[3])

@@ -307,7 +307,6 @@ CALL2.forEach(([bt, m, len]) => { const t = breakTo + bt * B; if (len >= 1.5) tr
 for (let t = breakTo; t < GROOVE_TO - 0.4; t += B / 2) { const s = Math.sin(t * 7.3) * 0.5 + 0.5; if (s > 0.55) at(t + B * 0.25 * (s > 0.8 ? 1 : 0), s > 0.75 ? 'alegre' : 'bongo', 0, 0.28 + 0.25 * s); }
 [4.0, 4.5, 5.0, 5.5].forEach(t => at(t, 'alegre', 0, 0.5));   // the K's colours coming back: one alegre slap each
 const land = GROOVE_TO; at(land, 'tambora', 0, 0.9); at(land, 'alegre', 0, 0.7); at(land, 'bass', 33, 0.85); trill(land + 0.05, 81, 83, 9, 0.55); at(land + 0.7, 'flute', 76, 0.45);
-plan.length = 0; at(0, 'band', 0, 1);   // founder Nov 27: real Afrocumbia instruments -> the Saravena band recording (CC0)
 plan.sort((a, b) => a.t - b.t);
 let planI = 0;
 

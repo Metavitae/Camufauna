@@ -1,10 +1,11 @@
 #extension GL_OES_EGL_image_external : require
 precision mediump float;
-varying vec3 vP; varying vec3 vNm; varying vec4 vClip; varying float vDepth; varying vec3 vN; varying vec3 vToEye;
+varying vec2 vUv; varying vec3 vP; varying vec3 vNm; varying vec4 vClip; varying float vDepth; varying vec3 vN; varying vec3 vToEye;
 uniform sampler2D uCol; uniform samplerExternalOES uCam; uniform sampler2D uDepth;
 uniform vec2 uC0; uniform vec2 uC1; uniform vec2 uC2; uniform vec2 uC3;
 uniform float uBlend; uniform float uDepthOn; uniform float uShine; uniform float uAlpha; uniform float uOutline;
 uniform vec3 uLight;
+uniform float uPainted;   // 1 = it brings its own paint (vUv), 0 = painted from its sheet's three views
 // the sheet's three views (0..1 boxes: x0 y0 x1 y1) and the body's height and width (its length is 1)
 uniform vec4 uSide; uniform vec4 uFront; uniform vec4 uBack; uniform float uH; uniform float uW;
 uniform vec3 uEyeA; uniform vec3 uEyeB;
@@ -36,6 +37,7 @@ void main(){
   vec3 m = normalize(vNm);
   float ws = pow(abs(m.z) + 0.35 * abs(m.y), 6.0); float wf = pow(max(-m.x, 0.0), 6.0); float wb = pow(max(m.x, 0.0), 6.0);
   vec3 own = (s * ws + f * wf + b * wb) / (ws + wf + wb + 0.00001);
+  if (uPainted > 0.5) own = texture2D(uCol, vUv).rgb;
   float lum = dot(own, vec3(0.3, 0.59, 0.11));
   vec3 N = normalize(vN);
   // soft light from above: real volume without darkening the drawing much

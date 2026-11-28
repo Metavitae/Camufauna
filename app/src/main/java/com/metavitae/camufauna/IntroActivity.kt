@@ -28,8 +28,6 @@ class IntroActivity : Activity() {
     private val hits = HashMap<String, Int>()
     private fun raw(n: String) = pool.load(this, resources.getIdentifier(n, "raw", packageName), 1)
     @Volatile private var finished = false
-    /** the opening's music: a real cumbia band, Saravena, Colombia (Freesound 405031 by kyles, CC0), 14.8 s cut */
-    private var band: android.media.MediaPlayer? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(b: Bundle?) {
@@ -58,7 +56,6 @@ class IntroActivity : Activity() {
             /** one note of the groove: an instrument at a MIDI pitch, or a drum (midi ignored) */
             @JavascriptInterface fun note(name: String, midi: Int, vol: Float) {
                 if (finished || mute) return
-                if (name == "band") { runOnUiThread { band = android.media.MediaPlayer.create(this@IntroActivity, R.raw.cm_band_saravena)?.apply { start() } }; return }
                 val hit = hits[name]
                 val s = if (hit != null) pool.play(hit, vol, vol, 1, 0, 1f) else {
                     val set = inst[name] ?: return
@@ -69,7 +66,7 @@ class IntroActivity : Activity() {
             }
             /** tap to skip: the sound fades with the picture (0.3 s) */
             @JavascriptInterface fun skip() {
-                Thread { for (k in 5 downTo 0) { val v = k / 5f; synchronized(streams) { for (s in streams) pool.setVolume(s, v, v) }; runCatching { band?.setVolume(v, v) }; try { Thread.sleep(60) } catch (_: Exception) {} } }.start()
+                Thread { for (k in 5 downTo 0) { val v = k / 5f; synchronized(streams) { for (s in streams) pool.setVolume(s, v, v) }; try { Thread.sleep(60) } catch (_: Exception) {} } }.start()
             }
             @JavascriptInterface fun stats(json: String) { Diary.note("OPENING $json") }
             @JavascriptInterface fun done() { runOnUiThread { close() } }
@@ -87,6 +84,6 @@ class IntroActivity : Activity() {
     }
     override fun onPause() { super.onPause(); if (isFinishing) web?.loadUrl("about:blank") }
     // the last notes ring out for a moment after the picture fades (a skip has already faded the sound)
-    override fun onDestroy() { band?.let { b -> android.os.Handler(mainLooper).postDelayed({ runCatching { b.release() } }, 1500) }; band = null; web?.destroy(); web = null; val p = pool; android.os.Handler(mainLooper).postDelayed({ p.release() }, 1500); super.onDestroy() }
+    override fun onDestroy() { web?.destroy(); web = null; val p = pool; android.os.Handler(mainLooper).postDelayed({ p.release() }, 1500); super.onDestroy() }
     @Deprecated("Deprecated in Java") override fun onBackPressed() { close() }
 }

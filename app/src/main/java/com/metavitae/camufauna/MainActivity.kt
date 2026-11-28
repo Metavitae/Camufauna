@@ -37,12 +37,17 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
 
     private lateinit var root: FrameLayout
     private var gl: HuntGL? = null
+    private lateinit var step: TextView
     private lateinit var top: TextView
     private lateinit var sub: TextView
     private lateinit var bar: LinearLayout
     private lateinit var hint: View
+    private lateinit var topBox: LinearLayout
+    private lateinit var help: TextView
     private lateinit var cover: LinearLayout
     private lateinit var big: TextView
+    /** the setup cards: one question each, before the camera screen (founder Nov 28: UI too crowded) */
+    private lateinit var card: LinearLayout
     private val prefs by lazy { getSharedPreferences("lab", MODE_PRIVATE) }
     private val tone by lazy { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull() }
 
@@ -93,12 +98,12 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         if (gl != null) return
         val g = HuntGL(this, this); gl = g
         g.sizeScale = prefs.getFloat("sizeScale", REAL); g.hideKind = prefs.getInt("hideKind", 0)
-        g.blend = blendValues[blendLevel]
+        blendLevel = prefs.getInt("blendLevel", 0); g.blend = blendValues[blendLevel]
         solo = prefs.getBoolean("solo", true); soloCount = prefs.getInt("soloCount", 5); huntMinutes = prefs.getInt("huntMinutes", 3)
         root.addView(g.view, 0, FrameLayout.LayoutParams(-1, -1))
         g.view.setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_UP) g.tapAt(e.x, e.y); true }
         if (!g.resume()) { message(say("Google AR could not start", "Google AR no pudo iniciar"), g.failed ?: ""); return }
-        hidePhase()
+        setupCard(1)
         // never again a silent blank: if the animal's drawing code would not build, say so on screen
         ui.postDelayed({ g.shaderError?.let { message(say("Drawing error: tell CC", "Error de dibujo: avisa a CC"), it.take(120)) } }, 2500)
     }
@@ -108,66 +113,103 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     override fun onDestroy() { super.onDestroy(); gl?.close(); tone?.release() }
 
     // ------------------------------------------------------------------ phases
-    /** Solo (the app hides) or Versus (a person hides), remembered */
-    private fun modeRow() = row(
-        chip(say("Solo · app hides", "Solo · la app esconde"), solo) { solo = true; prefs.edit().putBoolean("solo", true).apply(); Diary.note("mode: solo"); hidePhase() },
-        chip(say("Versus · you hide", "Versus · tú escondes"), !solo) { solo = false; prefs.edit().putBoolean("solo", false).apply(); Diary.note("mode: versus"); hidePhase() })
+    // ------------------------------------------------------------------ setup cards: one question per card
+    private val hardNames get() = listOf(
+        say("Easy", "Fácil") to say("They keep their own colours", "Conservan sus propios colores"),
+        say("Medium", "Medio") to say("Half their colours, half the room's", "Mitad sus colores, mitad los del cuarto"),
+        say("Hard", "Difícil") to say("They take the room's colours", "Toman los colores del cuarto"),
+        say("Lines only", "Solo líneas") to say("Only their ink lines show", "Solo se ven sus líneas de tinta"))
+    private val cardCount get() = if (solo) 3 else 2
 
-    private fun sizeAndBlendRows(again: () -> Unit) {
+    /** n = 1 who hides, 2 how hard, 3 (solo) how many and how long, 0 = animal size */
+    private fun setupCard(n: Int) {
         val g = gl ?: return
-        bar.addView(row(
-            btn("−") { setSize(g.sizeScale / 1.25f) },
-            label(sizeText(g.sizeScale), "size"),
-            btn("+") { setSize(g.sizeScale * 1.25f) },
-            btn(say("Real size", "Tamaño real")) { setSize(REAL) }))
-        val names = listOf(say("Easy", "Fácil"), say("Medium", "Medio"), say("Hard", "Difícil"), say("Lines", "Líneas"))
-        bar.addView(row(*names.mapIndexed { i, n -> chip(n, i == blendLevel) { blendLevel = i; g.blend = blendValues[i]; again() } }.toTypedArray()))
+        g.mode = HuntGL.Mode.HIDE; g.clearAll()
+        cover.visibility = View.GONE; bar.removeAllViews(); topBox.visibility = View.GONE; help.visibility = View.GONE
+        card.removeAllViews(); card.visibility = View.VISIBLE
+        fun head(q: String) {
+            if (n > 0) card.addView(small(say("Step $n of $cardCount · before you play", "Paso $n de $cardCount · antes de jugar")))
+            card.addView(text(q, 26f, true), wide(0, 24))
+        }
+        fun option(title: String, line: String, chosen: Boolean, on: () -> Unit) =
+            card.addView(choice(title, line, chosen, on), wide(0, 12))
+        fun back(to: Int) = card.addView(btn(say("Back", "Atrás"), quiet = true) { setupCard(to) }, wide(24, 0))
+        when (n) {
+            1 -> {
+                head(say("Who hides the animals?", "¿Quién esconde a los animales?"))
+                option(say("The app hides them", "La app los esconde"), say("You look around the room, then hunt them", "Miras el cuarto y luego los buscas"), solo) { setMode(true); setupCard(2) }
+                option(say("A friend hides them", "Un amigo los esconde"), say("One person hides, then passes the phone", "Uno esconde y luego pasa el teléfono"), !solo) { setMode(false); setupCard(2) }
+                card.addView(btn(say("Animal size · ", "Tamaño de los animales · ") + sizeText(g.sizeScale), quiet = true) { setupCard(0) }, wide(24, 0))
+            }
+            2 -> {
+                head(say("How hard to spot?", "¿Qué tan difíciles de ver?"))
+                hardNames.forEachIndexed { i, (t, l) -> option(t, l, i == blendLevel) {
+                    blendLevel = i; g.blend = blendValues[i]; prefs.edit().putInt("blendLevel", i).apply()
+                    if (solo) setupCard(3) else hidePhase() } }
+                back(1)
+            }
+            3 -> {
+                head(say("How many, and how long?", "¿Cuántos y cuánto tiempo?"))
+                card.addView(small(say("Animals to find", "Animales por encontrar")))
+                card.addView(row(chip("3", soloCount == 3) { soloCount = 3; prefs.edit().putInt("soloCount", 3).apply(); setupCard(3) },
+                    chip("5", soloCount == 5) { soloCount = 5; prefs.edit().putInt("soloCount", 5).apply(); setupCard(3) }), wide(0, 16))
+                card.addView(small(say("Time to find them", "Tiempo para encontrarlos")))
+                card.addView(row(chip("3 min", huntMinutes == 3) { huntMinutes = 3; prefs.edit().putInt("huntMinutes", 3).apply(); setupCard(3) },
+                    chip("5 min", huntMinutes == 5) { huntMinutes = 5; prefs.edit().putInt("huntMinutes", 5).apply(); setupCard(3) }), wide(0, 24))
+                card.addView(btn(say("Next", "Siguiente"), primary = true) { scanPhase() }, wide(0, 0))
+                back(2)
+            }
+            0 -> {
+                head(say("How big are the animals?", "¿Qué tan grandes son los animales?"))
+                card.addView(text(say("Real size is how big they are in nature", "Tamaño real es como son en la naturaleza"), 16f, false), wide(0, 16))
+                card.addView(row(btn("−") { setSize(g.sizeScale / 1.25f) }, label(sizeText(g.sizeScale), "size"), btn("+") { setSize(g.sizeScale * 1.25f) }), wide(0, 12))
+                card.addView(btn(say("Real size", "Tamaño real"), quiet = true) { setSize(REAL) }, wide(0, 24))
+                card.addView(btn(say("Done", "Listo"), primary = true) { setupCard(1) }, wide(0, 0))
+            }
+        }
     }
+    private fun setMode(s: Boolean) { solo = s; prefs.edit().putBoolean("solo", s).apply(); Diary.note("mode: " + if (s) "solo" else "versus") }
+
+    /** the camera screen: a step label, one instruction, one main button; the setup cards are one "Back" away */
+    private fun cameraScreen() { card.visibility = View.GONE; topBox.visibility = View.VISIBLE; help.visibility = View.VISIBLE; bar.removeAllViews() }
 
     private fun hidePhase() {
         val g = gl ?: return
-        cover.visibility = View.GONE
         if (solo) { scanPhase(); return }
+        cameraScreen(); cover.visibility = View.GONE
         g.mode = HuntGL.Mode.HIDE
         val k = HuntGL.KINDS[g.hideKind]
-        message(say("Hider: tap where ${k.label} hides", "Escondedor: toca donde se esconde ${k.label}"),
-            say("Move the phone slowly first so it sees the room · up to 5", "Mueve el teléfono despacio para que vea el cuarto · hasta 5"))
-        bar.removeAllViews()
-        bar.addView(modeRow())
-        // which animal the next tap hides
+        message(say("Step 1 of 3 · hide", "Paso 1 de 3 · esconder"), say("Tap a real spot to hide ${k.label}", "Toca un lugar real para esconder a ${k.label}"),
+            say("Move the phone slowly first · up to 5 animals", "Primero mueve el teléfono despacio · hasta 5 animales"))
         bar.addView(row(*HuntGL.KINDS.mapIndexed { i, kk -> chip(kk.label, i == g.hideKind) { g.hideKind = i; prefs.edit().putInt("hideKind", i).apply(); hidePhase() } }.toTypedArray()))
-        sizeAndBlendRows { hidePhase() }
-        bar.addView(row(
-            btn(say("Start over", "Empezar de nuevo")) { g.clearAll(); Diary.note("hider cleared all"); hidePhase() },
-            btn(say("Done hiding", "Listo"), primary = true) {
-                if (g.animals.isEmpty()) { sub.text = say("Hide at least one first", "Esconde al menos uno primero"); return@btn }
-                coverPhase()
-            }))
+        bar.addView(btn(say("Done hiding", "Listo, ya escondí"), primary = true) {
+            if (g.animals.isEmpty()) { sub.text = say("Hide at least one first", "Esconde al menos uno primero"); return@btn }
+            coverPhase()
+        }, wide(8, 0))
+        bar.addView(row(btn(say("Back", "Atrás"), quiet = true) { setupCard(2) },
+            btn(say("Start over", "Empezar de nuevo"), quiet = true) { g.clearAll(); Diary.note("hider cleared all"); hidePhase() }))
     }
 
     // ------------------------------------------------------------------ solo: look around, the app hides them
-    private fun scanText(n: Int) = say("Places seen: $n · keep looking low and high", "Lugares vistos: $n · sigue mirando abajo y arriba")
+    private fun scanText(n: Int): String {
+        val need = soloCount * 3
+        return if (n >= need) say("Ready: press Hide them", "Listo: toca Escóndelos")
+        else say("Places seen: $n of $need · look low and high", "Lugares vistos: $n de $need · mira abajo y arriba")
+    }
 
     private fun scanPhase() {
         val g = gl ?: return
+        cameraScreen()
         if (g.mode != HuntGL.Mode.SCAN) { g.clearAll(); Diary.note("scan started · ${g.spotCount} places kept from before") }
         g.mode = HuntGL.Mode.SCAN; lastScanShown = 0L
-        message(say("Walk slowly and look all around the room", "Camina despacio y mira todo el cuarto"), scanText(g.spotCount))
-        bar.removeAllViews()
-        bar.addView(modeRow())
-        sizeAndBlendRows { scanPhase() }
-        bar.addView(row(
-            chip("3", soloCount == 3) { soloCount = 3; prefs.edit().putInt("soloCount", 3).apply(); scanPhase() },
-            chip("5", soloCount == 5) { soloCount = 5; prefs.edit().putInt("soloCount", 5).apply(); scanPhase() },
-            chip("3 min", huntMinutes == 3) { huntMinutes = 3; prefs.edit().putInt("huntMinutes", 3).apply(); scanPhase() },
-            chip("5 min", huntMinutes == 5) { huntMinutes = 5; prefs.edit().putInt("huntMinutes", 5).apply(); scanPhase() }))
-        bar.addView(row(
-            btn(say("New room", "Cuarto nuevo")) { g.forgetRoom(); sub.text = scanText(0); Diary.note("new room asked") },
-            btn(say("Hide them · start", "Escóndelos · empezar"), primary = true) {
-                if (g.spotCount < soloCount * 3) { sub.text = say("Look around a bit more first", "Mira un poco más alrededor primero"); return@btn }
-                sub.text = say("Hiding…", "Escondiendo…")
-                g.autoHide(soloCount)
-            }))
+        message(say("Step 1 of 3 · look around", "Paso 1 de 3 · mirar el cuarto"), say("Walk slowly, look all around the room", "Camina despacio y mira todo el cuarto"), scanText(g.spotCount))
+        bar.addView(btn(say("Hide them", "Escóndelos"), primary = true) {
+            if (g.spotCount < soloCount * 3) { sub.text = say("Look around a bit more first", "Mira un poco más alrededor primero"); return@btn }
+            sub.text = say("Hiding…", "Escondiendo…")
+            g.autoHide(soloCount)
+        }, wide(0, 0))
+        bar.addView(row(btn(say("Back", "Atrás"), quiet = true) { setupCard(3) },
+            btn(say("New room", "Cuarto nuevo"), quiet = true) { g.forgetRoom(); sub.text = scanText(0); Diary.note("new room asked") }))
     }
 
     private fun setSize(m: Float) {
@@ -189,16 +231,19 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         Diary.note("hiding done: ${g.animals.size} hidden · blend level $blendLevel · cover shown")
         bar.removeAllViews()
         cover.removeAllViews(); cover.visibility = View.VISIBLE
-        cover.addView(text(say("Pass the phone to the hunter", "Pasa el teléfono al cazador"), 30f, true))
-        cover.addView(text(say("${g.animals.size} hidden. Hunter, choose your time:", "${g.animals.size} escondidos. Cazador, elige tu tiempo:"), 17f, false))
+        cover.addView(small(say("Step 2 of 3 · pass the phone", "Paso 2 de 3 · pasar el teléfono")))
+        cover.addView(text(say("Give the phone to the hunter", "Dale el teléfono al cazador"), 28f, true), wide(0, 8))
+        cover.addView(text(say("${g.animals.size} hidden. Hunter, how long do you want?", "${g.animals.size} escondidos. Cazador, ¿cuánto tiempo quieres?"), 17f, false), wide(0, 16))
         cover.addView(row(
             chip("3 min", huntMinutes == 3) { huntMinutes = 3; coverPhase() },
             chip("5 min", huntMinutes == 5) { huntMinutes = 5; coverPhase() }))
-        cover.addView(btn(say("I'm the hunter · start", "Soy el cazador · empezar"), primary = true) { countdown() })
+        cover.addView(btn(say("Start the hunt", "Empezar a buscar"), primary = true) { countdown() }, wide(24, 0))
     }
 
     private fun countdown() {
-        cover.removeAllViews()
+        cover.removeAllViews(); cover.visibility = View.GONE
+        cameraScreen()
+        message(say("Step 2 of 3 · get ready", "Paso 2 de 3 · prepárate"), say("Get ready to hunt", "Prepárate para buscar"), say("Then tap each animal when you see it", "Luego toca cada animal cuando lo veas"))
         big.visibility = View.VISIBLE
         var n = 3
         fun tick() {
@@ -217,7 +262,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         beep(ToneGenerator.TONE_PROP_ACK)
         Diary.note("hunt started · $huntMinutes min · ${g.animals.size} hidden")
         bar.removeAllViews()
-        bar.addView(row(btn(say("Give up", "Rendirse")) { endHunt(say("Given up", "Se rindió")) }))
+        bar.addView(btn(say("Give up", "Rendirse"), quiet = true) { endHunt(say("Given up", "Se rindió")) }, wide(0, 0))
         clock()
     }
 
@@ -226,7 +271,9 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         if (g.mode != HuntGL.Mode.HUNT) return
         val left = ((huntEndsAt - SystemClock.uptimeMillis()) / 1000).coerceAtLeast(0)
         val n = g.animals.count { it.found }
-        message(say("Found $n of ${g.animals.size}", "Encontrados $n de ${g.animals.size}"), String.format(Locale.US, "%d:%02d", left / 60, left % 60))
+        message(say("Step 3 of 3 · find them", "Paso 3 de 3 · encuéntralos"),
+            say("Found $n of ${g.animals.size}", "Encontrados $n de ${g.animals.size}") + String.format(Locale.US, "  ·  %d:%02d", left / 60, left % 60),
+            say("Tap an animal when you see it · watch for shining eyes", "Toca un animal cuando lo veas · busca ojos que brillan"))
         if (left <= 0) { endHunt(say("Time's up", "Se acabó el tiempo")); return }
         ui.postDelayed({ clock() }, 250)
     }
@@ -242,15 +289,16 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         beep(ToneGenerator.TONE_PROP_PROMPT)
         // show everyone where they were: all animals in full colour
         g.animals.forEach { it.found = true }
-        message("$why · " + say("found $n of ${g.animals.size}", "encontró $n de ${g.animals.size}"),
-            say("All animals now show where they were", "Ahora se ven todos donde estaban"))
+        message(say("Game over · $why", "Fin · $why"), say("You found $n of ${g.animals.size}", "Encontraste $n de ${g.animals.size}"),
+            say("Look around: every animal now shows where it was", "Mira alrededor: cada animal se ve donde estaba"))
         bar.removeAllViews()
-        bar.addView(row(btn(say("Play again", "Jugar otra vez"), primary = true) { g.clearAll(); Diary.note("play again"); hidePhase() }))
+        bar.addView(btn(say("Play again", "Jugar otra vez"), primary = true) { g.clearAll(); Diary.note("play again"); hidePhase() }, wide(0, 0))
+        bar.addView(btn(say("Change the game", "Cambiar el juego"), quiet = true) { Diary.note("change the game"); setupCard(1) }, wide(8, 0))
     }
 
     // ------------------------------------------------------------------ HuntGL callbacks (GL thread)
     override fun placed(count: Int, ok: Boolean, why: String) = ui.post {
-        if (ok) { beep(ToneGenerator.TONE_PROP_BEEP2); sub.text = say("Hidden: $count of 5 · on $why", "Escondidos: $count de 5 · en $why") }
+        if (ok) { beep(ToneGenerator.TONE_PROP_BEEP2); sub.text = say("Hidden: $count of 5 · tap another spot, or Done hiding", "Escondidos: $count de 5 · toca otro lugar o Listo") }
         else sub.text = when (why) {
             "full" -> say("That's all 5", "Ya son 5")
             "tracking" -> say("Move the phone slowly so it sees the room", "Mueve el teléfono despacio para que vea el cuarto")
@@ -296,27 +344,26 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         }
         box.addView(text("Camufauna Lab", 30f, true))
         listOf(
-            say("Solo: walk around and look at the whole room. Press start: the app hides the animals, then you hunt.", "Solo: camina y mira todo el cuarto. Toca empezar: la app esconde a los animales y tú los buscas."),
-            say("Versus:", "Versus:"),
-            say("1 · The hider picks an animal, walks around and taps real spots. It hides there at its real size.", "1 · El escondedor elige un animal, camina y toca lugares reales. Se esconde ahí a su tamaño real."),
-            say("2 · Pass the phone. The hunter picks 3 or 5 minutes.", "2 · Pasa el teléfono. El cazador elige 3 o 5 minutos."),
-            say("3 · Hunter: tap an animal when you spot it. Watch for eyes catching the light.", "3 · Cazador: toca un animal cuando lo veas. Fíjate en el brillo de los ojos.")
-        ).forEach { box.addView(text(it, 17f, false)) }
-        box.addView(btn(say("Got it", "Entendido"), primary = true) { root.removeView(box) })
+            say("Animals hide in your real room. You find them with the phone's camera.", "Los animales se esconden en tu cuarto real. Los encuentras con la cámara del teléfono."),
+            say("The app hides them: walk slowly and look all around, then press Hide them.", "La app los esconde: camina despacio, mira todo alrededor y toca Escóndelos."),
+            say("A friend hides them: they tap real spots, then pass you the phone.", "Un amigo los esconde: toca lugares reales y te pasa el teléfono."),
+            say("To find one, tap it. Watch for eyes catching the light.", "Para encontrar uno, tócalo. Fíjate en el brillo de los ojos.")
+        ).forEach { box.addView(text(it, 17f, false), wide(0, 12)) }
+        box.addView(btn(say("Got it", "Entendido"), primary = true) { root.removeView(box) }, wide(16, 0))
         root.addView(box, FrameLayout.LayoutParams(-1, -1))
     }
 
     // ------------------------------------------------------------------ the look: see-through glass, thin edge
     private fun build() {
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        val topBox = LinearLayout(this).apply {
+        topBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
             background = glass(22f); setPadding(dp(18), dp(12), dp(18), dp(12))
         }
-        top = text("Camufauna Lab", 20f, true); sub = text("", 14f, false)
-        topBox.addView(top); topBox.addView(sub)
+        step = small(""); top = text("Camufauna Lab", 21f, true); sub = text("", 15f, false)
+        topBox.addView(step); topBox.addView(top); topBox.addView(sub)
         root.addView(topBox, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(dp(12), dp(34), dp(12), 0) })
-        val help = btn("?") { showHowTo() }
+        help = btn("?") { showHowTo() }
         root.addView(help, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(118), dp(14), 0) })
         bar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
         root.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(10), 0, dp(10), dp(28)) })
@@ -331,12 +378,31 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
             setBackgroundColor(0xFF141219.toInt()); visibility = View.GONE; isClickable = true
         }
         root.addView(cover, FrameLayout.LayoutParams(-1, -1))
+        card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(24), dp(28), dp(24), dp(28))
+            setBackgroundColor(0xF0141219.toInt()); visibility = View.GONE; isClickable = true
+        }
+        root.addView(card, FrameLayout.LayoutParams(-1, -1))
         big = text("", 120f, true).apply { gravity = Gravity.CENTER; visibility = View.GONE }
         root.addView(big, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
     }
 
-    private fun message(a: String, b: String) { top.text = a; sub.text = b }
+    private fun message(a: String, b: String) { step.visibility = View.GONE; top.text = a; sub.text = b }
+    private fun message(st: String, a: String, b: String) { step.text = st; step.visibility = View.VISIBLE; top.text = a; sub.text = b }
+    /** small orange label: "Step 2 of 3 · ..." */
+    private fun small(s: String) = text(s, 13f, true).apply { setTextColor(0xFFE58F55.toInt()); letterSpacing = 0.04f }
+    /** full width inside the margins, with space above / below in dp */
+    private fun wide(above: Int, below: Int) = LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(8), dp(above), dp(8), dp(below)) }
+    /** a big answer button: bold title, one plain line under it; the remembered answer is filled */
+    private fun choice(title: String, line: String, chosen: Boolean, on: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(14), dp(20), dp(14)); minimumHeight = dp(64)
+        background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(if (chosen) 0xFFE58F55.toInt() else 0xB8202028.toInt()); setStroke(dp(1), 0x88E58F55.toInt()) }
+        val ink = if (chosen) 0xFF1D1B24.toInt() else Color.WHITE
+        addView(TextView(context).apply { text = title; textSize = 19f; typeface = Typeface.DEFAULT_BOLD; setTextColor(ink) })
+        addView(TextView(context).apply { text = line; textSize = 14f; setTextColor(ink); alpha = 0.85f })
+        isClickable = true; setOnClickListener { on() }
+    }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun glass(r: Float) = GradientDrawable().apply {
         cornerRadius = r * resources.displayMetrics.density; setColor(0xB8202028.toInt()); setStroke(dp(1), 0x88E58F55.toInt())
@@ -346,11 +412,13 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         if (bold) typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(6), 0, dp(6))
     }
     private fun label(s: String, tag: String) = text(s, 16f, true).apply { this.tag = tag; minWidth = dp(110) }
-    private fun btn(s: String, primary: Boolean = false, on: () -> Unit) = TextView(this).apply {
-        text = s; textSize = 16f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+    /** primary = the one main action (filled); quiet = a small text button (Back, Start over) */
+    private fun btn(s: String, primary: Boolean = false, quiet: Boolean = false, on: () -> Unit) = TextView(this).apply {
+        text = s; textSize = if (quiet) 15f else if (primary) 18f else 16f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
         setTextColor(if (primary) 0xFF1D1B24.toInt() else Color.WHITE)
-        background = GradientDrawable().apply { cornerRadius = dp(24).toFloat(); setColor(if (primary) 0xFFE58F55.toInt() else 0xB8202028.toInt()); setStroke(dp(1), 0x88E58F55.toInt()) }
-        minHeight = dp(48); minWidth = dp(48); setPadding(dp(16), dp(10), dp(16), dp(10))
+        if (quiet) { alpha = 0.85f; setShadowLayer(6f, 0f, 1f, Color.BLACK) }
+        else background = GradientDrawable().apply { cornerRadius = dp(24).toFloat(); setColor(if (primary) 0xFFE58F55.toInt() else 0xB8202028.toInt()); setStroke(dp(1), 0x88E58F55.toInt()) }
+        minHeight = dp(if (primary) 56 else 48); minWidth = dp(48); setPadding(dp(16), dp(10), dp(16), dp(10))
         setOnClickListener { on() }
     }
     private fun chip(s: String, on: Boolean, f: () -> Unit) = btn(s, primary = on, on = f)
