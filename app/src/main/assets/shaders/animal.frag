@@ -4,7 +4,8 @@ varying vec2 vUv; varying vec3 vP; varying vec3 vNm; varying vec4 vClip; varying
 uniform sampler2D uCol; uniform samplerExternalOES uCam; uniform sampler2D uDepth;
 uniform vec2 uC0; uniform vec2 uC1; uniform vec2 uC2; uniform vec2 uC3;
 uniform float uBlend; uniform float uDepthOn; uniform float uShine; uniform float uAlpha; uniform float uOutline;
-uniform vec3 uLight;
+uniform vec3 uLight;   // the room light's colour tint only (brightness comes from uCtr)
+uniform vec2 uCtr;     // the animal's middle on screen (-1..1): the room's brightness right around it
 uniform float uPainted;   // 1 = it brings its own paint (vUv), 0 = painted from its sheet's three views
 // the sheet's three views (0..1 boxes: x0 y0 x1 y1) and the body's height and width (its length is 1)
 uniform vec4 uSide; uniform vec4 uFront; uniform vec4 uBack; uniform float uH; uniform float uW;
@@ -46,8 +47,14 @@ void main(){
   vec3 bg = vec3(0.0);
   for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) bg += texture2D(uCam, cu + vec2(float(i), float(j)) * 0.03).rgb;
   bg /= 9.0;
-  vec3 fill = mix(own * (0.78 + 0.32 * lit), bg * (0.6 + 0.8 * lum), clamp(uBlend * 1.15, 0.0, 1.0));
-  fill *= uLight;
+  // its brightness = the camera picture around its middle (same for the whole body, so the drawing stays even), never below 60%:
+  // in a dim corner it dims a little like the room, in a lit one it is fully bright (founder test 0.8.2: black silhouettes)
+  vec2 cc0 = camUv(uCtr);
+  vec3 around = (texture2D(uCam, cc0 + vec2(0.06, 0.0)).rgb + texture2D(uCam, cc0 - vec2(0.06, 0.0)).rgb
+               + texture2D(uCam, cc0 + vec2(0.0, 0.08)).rgb + texture2D(uCam, cc0 - vec2(0.0, 0.08)).rgb + texture2D(uCam, cc0).rgb) / 5.0;
+  float roomLum = dot(around, vec3(0.3, 0.59, 0.11));
+  float bright = clamp(roomLum / 0.42, 0.6, 1.15);
+  vec3 fill = mix(own * (0.78 + 0.32 * lit) * bright * uLight, bg * (0.6 + 0.8 * lum), clamp(uBlend * 1.15, 0.0, 1.0));
   // "lines only" (hardest): the body fades away, the drawing's own dark lines and the outline stay
   float fade = uBlend < 0.85 ? 1.0 : max(0.0, 1.0 - (uBlend - 0.85) / 0.15);
   float ink = (1.0 - smoothstep(0.08, 0.16, lum)) * (1.0 - fade);

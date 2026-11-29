@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private var soloCount = 5
     private var lastScanShown = 0L
     /** solo: the app hides them by itself once the scan has seen enough places (founder Nov 28: no "Hide them" button) */
-    private var hidingAsked = false; private var extraSpots = 0
+    private var hidingAsked = false
 
     /** the Kithe opening plays at every start; Google AR and the camera question come after it */
     private val intro = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { decide(0) }
@@ -169,12 +169,10 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
             }
         }
     }
-    /** places the room scan must find before the app hides them: 3 per animal, 20 at most (10 animals in one room) */
-    private fun needSpots() = minOf(soloCount * 3, 20) + extraSpots
     private fun startHiding() {
         val g = gl ?: return
         if (hidingAsked || g.mode != HuntGL.Mode.SCAN) return
-        hidingAsked = true; sub.text = scanText(g.spotCount); Diary.note("scan: ${g.spotCount} places seen · the app hides by itself")
+        hidingAsked = true; Diary.note("scan: ${g.spotCount} places seen, ${g.confirmedCount} from two corners · the app hides them")
         g.autoHide(soloCount)
     }
     private fun setMode(s: Boolean) { solo = s; prefs.edit().putBoolean("solo", s).apply(); Diary.note("mode: " + if (s) "solo" else "versus") }
@@ -200,22 +198,32 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     }
 
     // ------------------------------------------------------------------ solo: look around, the app hides them
-    private fun scanText(n: Int): String {
-        val need = needSpots()
-        return if (n >= need) say("Enough places seen · hiding the animals…", "Suficientes lugares · escondiendo a los animales…")
-        else say("Places seen: $n of $need · look low and high", "Lugares vistos: $n de $need · mira abajo y arriba")
-    }
+    private fun scanText(n: Int, sure: Int = gl?.confirmedCount ?: 0): String =
+        say("Places seen: $n · $sure seen from two corners", "Lugares vistos: $n · $sure vistos desde dos esquinas")
 
+    /**
+     * Founder Nov 29: scan from the room's 4 furthest walls. At each one the player looks across the room, low and high, and taps
+     * "Corner n of 4 done"; after the 4th the app matches what it saw from the corners and hides them (no "Hide them" button).
+     */
     private fun scanPhase() {
         val g = gl ?: return
         cameraScreen()
-        if (g.mode != HuntGL.Mode.SCAN) { g.clearAll(); Diary.note("scan started · ${g.spotCount} places kept from before") }
-        g.mode = HuntGL.Mode.SCAN; lastScanShown = 0L; hidingAsked = false; extraSpots = 0
-        message(say("Step 1 of 3 · look around", "Paso 1 de 3 · mirar el cuarto"), say("Walk slowly, look all around the room", "Camina despacio y mira todo el cuarto"), scanText(g.spotCount))
-        bar.addView(text(say("The animals hide by themselves when the phone has seen enough places", "Los animales se esconden solos cuando el teléfono ha visto suficientes lugares"), 14f, false), wide(0, 4))
-        if (g.spotCount >= needSpots()) startHiding()
+        if (g.mode != HuntGL.Mode.SCAN) { g.clearAll(); Diary.note("scan started · ${g.spotCount} places and ${g.cornersDone} corners kept from before") }
+        g.mode = HuntGL.Mode.SCAN; lastScanShown = 0L; hidingAsked = false
+        if (g.cornersDone >= 4) { message(say("Step 1 of 3 · same room", "Paso 1 de 3 · mismo cuarto"), say("Hiding the animals…", "Escondiendo a los animales…"), scanText(g.spotCount)); startHiding(); return }
+        cornerScreen(g.cornersDone + 1)
+    }
+    private fun cornerScreen(n: Int) {
+        val g = gl ?: return
+        bar.removeAllViews()
+        message(say("Step 1 of 3 · corner $n of 4", "Paso 1 de 3 · esquina $n de 4"),
+            if (n == 1) say("Stand by a far wall, look across the whole room", "Párate junto a una pared lejana y mira todo el cuarto")
+            else say("Walk to another far wall, look across the room", "Camina a otra pared lejana y mira todo el cuarto"),
+            scanText(g.spotCount))
+        bar.addView(text(say("Look low and high: floor, tables, chairs, shelves", "Mira abajo y arriba: piso, mesas, sillas, repisas"), 14f, false), wide(0, 4))
+        bar.addView(btn(say("Corner $n of 4 done", "Esquina $n de 4 lista"), primary = true) { g.cornerDone() }, wide(8, 0))
         bar.addView(row(btn(say("Back", "Atrás"), quiet = true) { setupCard(3) },
-            btn(say("New room", "Cuarto nuevo"), quiet = true) { g.forgetRoom(); sub.text = scanText(0); Diary.note("new room asked") }))
+            btn(say("New room", "Cuarto nuevo"), quiet = true) { g.forgetRoom(); Diary.note("new room asked"); cornerScreen(1); sub.text = scanText(0, 0) }))
     }
 
     private fun setSize(m: Float) {
@@ -320,14 +328,20 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     override fun tracking(ok: Boolean, why: String) = ui.post {
         if (!ok && gl?.mode == HuntGL.Mode.HIDE) sub.text = say("Move the phone slowly so it sees the room", "Mueve el teléfono despacio para que vea el cuarto")
     }.let { }
-    override fun scanned(spots: Int) = ui.post {
+    override fun scanned(spots: Int, confirmed: Int) = ui.post {
         val now = SystemClock.uptimeMillis()
-        if (gl?.mode == HuntGL.Mode.SCAN && spots >= needSpots()) { startHiding(); return@post }
-        if (gl?.mode == HuntGL.Mode.SCAN && now - lastScanShown > 700) { lastScanShown = now; sub.text = scanText(spots) }
+        if (gl?.mode == HuntGL.Mode.SCAN && !hidingAsked && now - lastScanShown > 700) { lastScanShown = now; sub.text = scanText(spots, confirmed) }
+    }.let { }
+    override fun corner(done: Int) = ui.post {
+        val g = gl ?: return@post
+        if (g.mode != HuntGL.Mode.SCAN) return@post
+        beep(ToneGenerator.TONE_PROP_ACK)
+        if (done < 4) cornerScreen(done + 1)
+        else { bar.removeAllViews(); message(say("Step 1 of 3 · all 4 corners", "Paso 1 de 3 · las 4 esquinas"), say("Matching the corners · hiding the animals…", "Juntando las esquinas · escondiendo a los animales…"), scanText(g.spotCount)); startHiding() }
     }.let { }
     override fun autoHidden(count: Int, why: String) = ui.post {
         // none fitted yet: keep looking, try again after 5 more places
-        if (count == 0) { hidingAsked = false; extraSpots += 5; sub.text = say("No good places yet: look around more", "Aún no hay buenos lugares: mira más alrededor"); return@post }
+        if (count == 0) { hidingAsked = false; gl?.forgetRoom(); cornerScreen(1); sub.text = say("No good places found: scan the 4 corners again", "No hubo buenos lugares: vuelve a escanear las 4 esquinas"); return@post }
         lastScanShown = SystemClock.uptimeMillis() + 60_000   // keep the scan count off the screen during the countdown
         Diary.note("solo: ${count} hidden by the app${if (why.isNotEmpty()) " ($why)" else ""} · blend level $blendLevel · $huntMinutes min")
         bar.removeAllViews()

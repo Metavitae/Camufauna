@@ -27,12 +27,17 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
 /** One kind of animal in the cast: its 3D body, its sheet (paint) and its numbers, from assets/animals/<name>.* (art/glb_to_mesh.py). */
-class Kind(val name: String, val label: String, val realM: Float, val floorOnly: Boolean) {
+/** [lowM]..[highM] = how high above the floor it goes, like in nature (founder Nov 29: "they go as far high as they do in nature";
+ *  tapirs and caimans on the floor, jaguars anywhere, the ones that fly or climb never on the floor) */
+class Kind(val name: String, val label: String, val realM: Float, val lowM: Float, val highM: Float) {
+    val floorOnly get() = highM < 0.2f
     var body: FloatBuffer? = null; var verts = 0; var tex = 0
     var h = 1f; var w = 0.5f                                   // body height and width, its length = 1
     var side = FloatArray(4); var front = FloatArray(4); var back = FloatArray(4)
@@ -65,7 +70,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         /** angle of the nearest unfound animal on screen (radians, 0 = right, counter-clockwise), or null = none to show */
         fun hint(angle: Float?)
         /** solo: how many hiding spots the scan has found so far */
-        fun scanned(spots: Int)
+        fun scanned(spots: Int, confirmed: Int)
+        /** solo: the four-corner scan has this many corners done (1..4) */
+        fun corner(done: Int)
         /** solo: the app hid this many (0 = it could not) */
         fun autoHidden(count: Int, why: String)
     }
@@ -74,13 +81,22 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     enum class Mode { HIDE, SCAN, COVER, HUNT, DONE }
 
     /** a place an animal could stand: upward-facing, seen from where the player walked */
-    private class Spot(val pose: com.google.ar.core.Pose, val trackable: com.google.ar.core.Trackable, val kind: String)
+    private class Spot(val pose: com.google.ar.core.Pose, val trackable: com.google.ar.core.Trackable, val kind: String,
+                       val seenFrom: MutableSet<Int> = HashSet()) {
+        /** seen from two or more corners of the room = really there (founder Nov 29: scan from the 4 furthest walls, then match) */
+        val confirmed get() = seenFrom.size >= 2
+    }
 
     companion object {
         /** the cast in this Lab (real sizes = length, sheet poses): Sombra sits (0.8 m), Tapón stands (2 m, floor only) */
-        val KINDS = listOf(Kind("sombra", "Sombra", 0.8f, false), Kind("tapon", "Tapón", 2.0f, true),
-            Kind("pico", "Pico", 0.5f, false),   // Pico: a toucan on his branch, 50 cm beak to tail (painted, Nov 28)
-            Kind("trasto", "Trasto", 0.3f, false))   // Trasto: a capuchin sitting, 30 cm long = about 42 cm tall (Leonardo sheet + Hunyuan3D-2mv, Nov 28)
+        val KINDS = listOf(Kind("sombra", "Sombra", 0.8f, 0f, 2.2f),   // jaguar: anywhere ("they do anyhow")
+            Kind("tapon", "Tapón", 2.0f, 0f, 0.1f),                      // tapir: floor
+            Kind("pico", "Pico", 0.5f, 0.4f, 2.5f),   // Pico: a toucan on his branch, 50 cm beak to tail (painted, Nov 28); flies = never the floor
+            Kind("trasto", "Trasto", 0.3f, 0f, 2.5f),
+            // Nov 29, from Leonardo three-view sheets + Hunyuan3D-2mv: the ones that fly or climb never go on the floor
+            Kind("lupa", "Lupa", 0.31f, 0.4f, 2.5f),     // spectacled owl, about 45 cm tall
+            Kind("rizo", "Rizo", 0.45f, 0.4f, 2.5f),     // emerald tree boa, coiled about 45 cm across
+            Kind("vitral", "Vitral", 0.3f, 0.4f, 2.5f))  // veiled chameleon, 30 cm with its tail rolled   // Trasto: a capuchin sitting, 30 cm long = about 42 cm tall (Leonardo sheet + Hunyuan3D-2mv, Nov 28)
         const val MAX_ANIMALS = 10   // founder Nov 28: "Why do we need to use only 5 animals?" -> up to 10, lighter bodies
     }
 
@@ -133,6 +149,13 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     @Volatile private var forgetAsked = false
     @Volatile private var autoHideAsk = 0
     val spotCount get() = spots.size
+    val confirmedCount get() = spots.count { it.confirmed }
+    // the four-corner scan: where the player stood and looked across the room (x, z), kept with the room
+    private val stations = ArrayList<FloatArray>()
+    val cornersDone get() = stations.size
+    private var standSeen = 0
+    @Volatile private var cornerAsked = false
+    fun cornerDone() { cornerAsked = true }
     fun forgetRoom() { forgetAsked = true }
     fun autoHide(count: Int) { autoHideAsk = count }
 
@@ -275,8 +298,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
             tap?.let { t -> tap = null; handleTap(frame, t[0], t[1], ok, eye) }
 
-            if (forgetAsked) { forgetAsked = false; spots.clear(); Diary.note("room forgotten: scan spots cleared") }
-            if (mode == Mode.SCAN && ok) collectSpots(frame, eye)
+            if (forgetAsked) { forgetAsked = false; spots.clear(); stations.clear(); Diary.note("room forgotten: scan spots and corners cleared") }
+            if (mode == Mode.SCAN && ok) { collectSpots(frame, eye); cornerCheck(eye) }
             val ask = autoHideAsk
             if (ask > 0) { autoHideAsk = 0; pickSpots(ask) }
 
@@ -292,9 +315,11 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         val le = frame.lightEstimate
         if (le.state == LightEstimate.State.VALID) {
             val cc = FloatArray(4); le.getColorCorrection(cc, 0)
-            val k = (cc[3] / 0.45f).coerceIn(0.35f, 1.2f)
-            // ease toward the new light so the animal does not flicker
-            for (i in 0..2) light[i] += ((cc[i] * k).coerceIn(0.2f, 1.4f) - light[i]) * 0.1f
+            // Founder test 0.8.2: black silhouettes. One brightness for the whole room made them black in dim rooms, and dark when
+            // looking from a dark part into a lit part. Now only the room's colour tint comes from here; the brightness comes from
+            // the camera picture right around each animal (animal.frag, uCtr), so each one matches its own corner of the room.
+            val mx = max(cc[0], max(cc[1], cc[2])).coerceAtLeast(0.01f)
+            for (i in 0..2) light[i] += ((cc[i] / mx).coerceIn(0.75f, 1f) - light[i]) * 0.1f
             val now = SystemClock.uptimeMillis()
             if (now - lightNoted > 15_000) { lightNoted = now; Diary.note("room light: r %.2f g %.2f b %.2f · intensity %.2f".format(cc[0], cc[1], cc[2], cc[3])) }
         }
@@ -368,7 +393,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     // ------------------------------------------------------------------ solo: the app hides them
     /** every 6th frame, probe a 4 x 6 grid of the screen for upward surfaces 0.7-5 m away (floor, tables, shelves, sofa) */
     private fun collectSpots(frame: Frame, eye: com.google.ar.core.Pose) {
-        if (++scanFrame % 6 != 0 || spots.size >= 400) return
+        if (++scanFrame % 6 != 0) return
         val before = spots.size
         for (gx in 0 until 4) for (gy in 0 until 6) {
             val x = w * (0.15f + 0.7f * gx / 3f); val y = h * (0.15f + 0.7f * gy / 5f)
@@ -380,10 +405,30 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             if (pl.type != Plane.Type.HORIZONTAL_UPWARD_FACING || pl.extentX * pl.extentZ < 0.09f) continue
             val d = dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz())
             if (d < 0.7f || d > 5f) continue
-            if (spots.any { dist(it.pose.tx() - p.tx(), it.pose.ty() - p.ty(), it.pose.tz() - p.tz()) < 0.3f }) continue
-            spots.add(Spot(p, hit.trackable, kind(hit)))
+            // seen again (same place, same height): remember from which corner, that is how a place gets confirmed
+            val again = spots.firstOrNull { dist(it.pose.tx() - p.tx(), 0f, it.pose.tz() - p.tz()) < 0.3f && abs(it.pose.ty() - p.ty()) < 0.1f }
+            if (again != null) {
+                if (again.seenFrom.add(stations.size.coerceAtMost(3))) { standSeen++; ui.scanned(spots.size, confirmedCount) }
+                continue
+            }
+            if (spots.size >= 400) continue
+            spots.add(Spot(p, hit.trackable, kind(hit), hashSetOf(stations.size.coerceAtMost(3)))); standSeen++
         }
-        if (spots.size != before) ui.scanned(spots.size)
+        if (spots.size != before) ui.scanned(spots.size, confirmedCount)
+    }
+
+    /**
+     * The four corners (founder Nov 29): the player stands by each of the room's 4 furthest walls, looks across the room and
+     * taps "Corner n of 4 done". After the 4th tap the app matches what was seen and hides them.
+     */
+    private fun cornerCheck(eye: com.google.ar.core.Pose) {
+        if (!cornerAsked) return
+        cornerAsked = false
+        if (stations.size >= 4) return
+        stations.add(floatArrayOf(eye.tx(), eye.tz()))
+        Diary.note("corner ${stations.size} of 4 tapped · %d places seen here · %d places, %d seen from two corners".format(standSeen, spots.size, confirmedCount))
+        standSeen = 0
+        ui.corner(stations.size)
     }
 
     /**
@@ -397,35 +442,59 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // Sombras pinned to merged planes were never drawn, not even at the end. Now every place counts by its room position,
         // and every animal gets its own room pin (not one tied to a plane that can be merged away).
         // each place follows its plane as Google AR learns the room: into the plane that swallowed it, at that plane's height now
-        val live = spots.mapNotNull { sp ->
+        // each place follows its plane as Google AR learns the room: into the plane that swallowed it, at that plane's height now.
+        // Founder test 0.8.2: "some of them were flying" -> a place whose plane moved more than 10 cm up or down from where the
+        // phone saw it has nothing real under it any more: dropped.
+        val all = spots.mapNotNull { sp ->
             var pl = sp.trackable as? Plane ?: return@mapNotNull null
             while (pl.subsumedBy != null) pl = pl.subsumedBy!!
             if (pl.trackingState == TrackingState.STOPPED) return@mapNotNull null
+            if (abs(pl.centerPose.ty() - sp.pose.ty()) > 0.1f) return@mapNotNull null
             val pose = com.google.ar.core.Pose.makeTranslation(sp.pose.tx(), pl.centerPose.ty(), sp.pose.tz())
-            // (no "still inside the plane's outline" check: it cut 46 places to 1 in the founder's test; the plane's height is what matters)
-            Spot(pose, pl, sp.kind)
+            Spot(pose, pl, sp.kind, sp.seenFrom)
         }
-        if (live.isEmpty()) { ui.autoHidden(0, "nospots"); return }
-        val floorY = live.map { it.pose.ty() }.sorted()[live.size / 10]
-        val raised = { sp: Spot -> sp.pose.ty() - floorY > 0.25f }
+        if (all.isEmpty()) { ui.autoHidden(0, "nospots"); return }
+        // only places seen from two corners or more (real); if the room gave too few, the once-seen ones fill in
+        val sure = all.filter { it.confirmed }
+        val live = if (sure.size >= count * 2) sure else sure + all.filter { !it.confirmed }.shuffled().take(count * 2 - sure.size)
+        Diary.note("places: ${all.size} still real · ${sure.size} seen from two corners · using ${live.size}")
+        val floorY = all.map { it.pose.ty() }.sorted()[all.size / 10]
+        val up = { sp: Spot -> sp.pose.ty() - floorY }
+        val onFloor = { sp: Spot -> up(sp) < 0.15f }
         // the cast for this round: a mix, every kind at least once when there is room for it
         val cast = (KINDS.indices.toList() + List(count) { (Math.random() * KINDS.size).toInt() }).take(count).shuffled().map { KINDS[it] }
-        val chosen = ArrayList<Pair<Spot, Kind>>()
+        val chosen = ArrayList<Triple<Spot, Kind, Float>>()
         val pool = live.shuffled().toMutableList()
-        // Founder test 0.5.0 (asked 5, got 2 then 3): a 2 m tapir needed 2.4 m from another tapir and the room had no such space,
-        // and a kind that did not fit was simply dropped. Now big animals keep a fairer distance, and when one does not fit,
-        // a smaller animal takes its place, so the round gets the number asked for whenever the room has places.
-        fun bestSpot(k: Kind): Pair<Spot, Float>? {
+        /** a turn (degrees) where the whole body, nose to tail and side to side, stands on this surface, or null = it does not fit
+         *  (founder test 0.8.2: a 2 m tapir on a small table = most of it in the air). The floor is big enough by itself. */
+        fun fits(sp: Spot, k: Kind, len: Float): Float? {
+            val start = (Math.random() * 360).toFloat()
+            if (onFloor(sp)) return start
+            val pl = sp.trackable as? Plane ?: return null
+            val hx = len * 0.45f; val hz = len * k.w * 0.45f
+            for (i in 0 until 8) {
+                val yaw = start + i * 45f; val r = Math.toRadians(yaw.toDouble())
+                val c = cos(r).toFloat(); val sn = sin(r).toFloat()
+                val ok = listOf(hx to hz, hx to -hz, -hx to hz, -hx to -hz, 0f to 0f).all { (x, z) ->
+                    pl.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(sp.pose.tx() + x * c + z * sn, sp.pose.ty(), sp.pose.tz() - x * sn + z * c))
+                }
+                if (ok) return yaw
+            }
+            return null
+        }
+        fun bestSpot(k: Kind): Pair<Spot, Float>? {   // the place and the turn its body fits at
             val len = k.realM * sizeScale
-            val needRaised = !k.floorOnly && chosen.count { raised(it.first) } < count / 2 && pool.any(raised)
-            return pool.filter { !k.floorOnly || !raised(it) }.map { sp ->
+            // its own heights, like in nature: tapirs on the floor, birds never on it
+            val mine = pool.filter { sp -> if (k.floorOnly) onFloor(sp) else up(sp) <= k.highM && (k.lowM <= 0f || (!onFloor(sp) && up(sp) >= k.lowM)) }
+            val needRaised = k.lowM <= 0f && !k.floorOnly && chosen.count { !onFloor(it.first) } < count / 2 && mine.any { !onFloor(it) }
+            return mine.map { sp ->
                 // far enough from the others: at least 1 m (0.6 m when more than 5 share the room), or 40% of the two animals' lengths together
                 val apart = if (count > 5) 0.6f else 1f
-                val tooNear = chosen.any { (c, ck) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) < max(apart, (len + ck.realM * sizeScale) * 0.4f) }
-                val near = chosen.minOfOrNull { (c, _) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) } ?: 3f
-                val score = near * (0.7f + 0.6f * Math.random().toFloat()) + if (needRaised && raised(sp)) 1.5f else 0f
+                val tooNear = chosen.any { (c, ck, _) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) < max(apart, (len + ck.realM * sizeScale) * 0.4f) }
+                val near = chosen.minOfOrNull { (c, _, _) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) } ?: 3f
+                val score = near * (0.7f + 0.6f * Math.random().toFloat()) + if (needRaised && !onFloor(sp)) 1.5f else 0f
                 sp to (if (tooNear) -1f else score)
-            }.filter { it.second >= 0f }.maxByOrNull { it.second }
+            }.filter { it.second >= 0f }.sortedByDescending { it.second }.firstNotNullOfOrNull { (sp, _) -> fits(sp, k, len)?.let { sp to it } }
         }
         for (want in cast) {
             if (pool.isEmpty()) break
@@ -434,17 +503,18 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             var placed = false
             for (k in tryKinds) {
                 val best = bestSpot(k) ?: continue
-                if (k != want) Diary.note("no room for ${want.label} at %.2f m: ${k.label} instead".format(want.realM * sizeScale))
-                chosen.add(best.first to k); pool.remove(best.first); placed = true; break
+                val yaw = best.second
+                if (k != want) Diary.note("no place for ${want.label} at %.2f m: ${k.label} instead".format(want.realM * sizeScale))
+                chosen.add(Triple(best.first, k, yaw)); pool.remove(best.first); placed = true; break
             }
-            if (!placed) Diary.note("no room left for any animal")
+            if (!placed) Diary.note("no place left for any animal")
         }
-        for ((sp, k) in chosen) {
+        for ((sp, k, yaw) in chosen) {
             val anchor = runCatching { s.createAnchor(sp.pose) }.getOrNull() ?: continue
             val r = Math.random().toFloat()
-            val an = Animal(nextId++, k, anchor, k.realM * sizeScale, blend, 9f + 6f * r, r * 9f, (Math.random() * 360).toFloat())
+            val an = Animal(nextId++, k, anchor, k.realM * sizeScale, blend, 9f + 6f * r, r * 9f, yaw)
             animals.add(an)
-            Diary.note("app hid #${an.id} ${k.label}: on ${sp.kind} · %.2f m above the floor · size %.2f m · blend %.2f".format(sp.pose.ty() - floorY, an.widthM, blend))
+            Diary.note("app hid #${an.id} ${k.label}: on ${if (onFloor(sp)) "floor" else sp.kind} · %.2f m above the floor · size %.2f m · seen from %d corners · blend %.2f".format(up(sp), an.widthM, sp.seenFrom.size, blend))
         }
         Diary.note("app hiding: ${animals.size} of $count asked · from ${live.size} spots")
         ui.autoHidden(animals.size, if (animals.size < count) "fewspots" else "")
@@ -546,6 +616,11 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             GLES20.glUniform3f(u("uEyeA"), k.eyeA[0], k.eyeA[1], k.eyeA[2]); GLES20.glUniform3f(u("uEyeB"), k.eyeB[0], k.eyeB[1], k.eyeB[2])
           for (an in group) {
             GLES20.glUniformMatrix4fv(u("uModel"), 1, false, model(an), 0)
+            // where its middle is on screen: the light it takes is the room's right there
+            val ap0 = an.anchor.pose; val cv = floatArrayOf(ap0.tx(), ap0.ty() + an.widthM * k.h * 0.5f, ap0.tz(), 1f); val cc = FloatArray(4)
+            Matrix.multiplyMV(cc, 0, vp, 0, cv, 0)
+            if (cc[3] > 0.01f) GLES20.glUniform2f(u("uCtr"), (cc[0] / cc[3]).coerceIn(-1f, 1f), (cc[1] / cc[3]).coerceIn(-1f, 1f))
+            else GLES20.glUniform2f(u("uCtr"), 0f, 0f)
             // found animals show in full colour; hiding shows what the hunter will get
             GLES20.glUniform1f(u("uBlend"), if (an.found) 0f else an.blend)
             GLES20.glUniform1f(u("uShine"), if (mode == Mode.HUNT && !an.found) tell(t, an) else 0f)
