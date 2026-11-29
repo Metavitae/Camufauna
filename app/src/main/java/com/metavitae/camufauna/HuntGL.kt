@@ -79,7 +79,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     companion object {
         /** the cast in this Lab (real sizes = length, sheet poses): Sombra sits (0.8 m), Tapón stands (2 m, floor only) */
         val KINDS = listOf(Kind("sombra", "Sombra", 0.8f, false), Kind("tapon", "Tapón", 2.0f, true),
-            Kind("pico", "Pico", 0.5f, false))   // Pico: a toucan on his branch, 50 cm beak to tail (painted, Nov 28)
+            Kind("pico", "Pico", 0.5f, false),   // Pico: a toucan on his branch, 50 cm beak to tail (painted, Nov 28)
+            Kind("trasto", "Trasto", 0.3f, false))   // Trasto: a capuchin sitting, 30 cm long = about 42 cm tall (Leonardo sheet + Hunyuan3D-2mv, Nov 28)
         const val MAX_ANIMALS = 5
     }
 
