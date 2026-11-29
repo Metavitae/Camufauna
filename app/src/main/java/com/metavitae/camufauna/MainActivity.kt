@@ -151,8 +151,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
             3 -> {
                 head(say("How many, and how long?", "¿Cuántos y cuánto tiempo?"))
                 card.addView(small(say("Animals to find", "Animales por encontrar")))
-                card.addView(row(chip("3", soloCount == 3) { soloCount = 3; prefs.edit().putInt("soloCount", 3).apply(); setupCard(3) },
-                    chip("5", soloCount == 5) { soloCount = 5; prefs.edit().putInt("soloCount", 5).apply(); setupCard(3) }), wide(0, 16))
+                card.addView(row(*listOf(3, 5, 7, 10).map { c -> chip("$c", soloCount == c) { soloCount = c; prefs.edit().putInt("soloCount", c).apply(); setupCard(3) } }.toTypedArray()), wide(0, 16))
                 card.addView(small(say("Time to find them", "Tiempo para encontrarlos")))
                 card.addView(row(chip("3 min", huntMinutes == 3) { huntMinutes = 3; prefs.edit().putInt("huntMinutes", 3).apply(); setupCard(3) },
                     chip("5 min", huntMinutes == 5) { huntMinutes = 5; prefs.edit().putInt("huntMinutes", 5).apply(); setupCard(3) }), wide(0, 24))
@@ -168,6 +167,8 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
             }
         }
     }
+    /** places the room scan must find before the app hides them: 3 per animal, 20 at most (10 animals in one room) */
+    private fun needSpots() = minOf(soloCount * 3, 20)
     private fun setMode(s: Boolean) { solo = s; prefs.edit().putBoolean("solo", s).apply(); Diary.note("mode: " + if (s) "solo" else "versus") }
 
     /** the camera screen: a step label, one instruction, one main button; the setup cards are one "Back" away */
@@ -180,7 +181,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         g.mode = HuntGL.Mode.HIDE
         val k = HuntGL.KINDS[g.hideKind]
         message(say("Step 1 of 3 · hide", "Paso 1 de 3 · esconder"), say("Tap a real spot to hide ${k.label}", "Toca un lugar real para esconder a ${k.label}"),
-            say("Move the phone slowly first · up to 5 animals", "Primero mueve el teléfono despacio · hasta 5 animales"))
+            say("Move the phone slowly first · up to ${HuntGL.MAX_ANIMALS} animals", "Primero mueve el teléfono despacio · hasta ${HuntGL.MAX_ANIMALS} animales"))
         bar.addView(row(*HuntGL.KINDS.mapIndexed { i, kk -> chip(kk.label, i == g.hideKind) { g.hideKind = i; prefs.edit().putInt("hideKind", i).apply(); hidePhase() } }.toTypedArray()))
         bar.addView(btn(say("Done hiding", "Listo, ya escondí"), primary = true) {
             if (g.animals.isEmpty()) { sub.text = say("Hide at least one first", "Esconde al menos uno primero"); return@btn }
@@ -192,7 +193,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
 
     // ------------------------------------------------------------------ solo: look around, the app hides them
     private fun scanText(n: Int): String {
-        val need = soloCount * 3
+        val need = needSpots()
         return if (n >= need) say("Ready: press Hide them", "Listo: toca Escóndelos")
         else say("Places seen: $n of $need · look low and high", "Lugares vistos: $n de $need · mira abajo y arriba")
     }
@@ -204,7 +205,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         g.mode = HuntGL.Mode.SCAN; lastScanShown = 0L
         message(say("Step 1 of 3 · look around", "Paso 1 de 3 · mirar el cuarto"), say("Walk slowly, look all around the room", "Camina despacio y mira todo el cuarto"), scanText(g.spotCount))
         bar.addView(btn(say("Hide them", "Escóndelos"), primary = true) {
-            if (g.spotCount < soloCount * 3) { sub.text = say("Look around a bit more first", "Mira un poco más alrededor primero"); return@btn }
+            if (g.spotCount < needSpots()) { sub.text = say("Look around a bit more first", "Mira un poco más alrededor primero"); return@btn }
             sub.text = say("Hiding…", "Escondiendo…")
             g.autoHide(soloCount)
         }, wide(0, 0))
@@ -298,9 +299,9 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
 
     // ------------------------------------------------------------------ HuntGL callbacks (GL thread)
     override fun placed(count: Int, ok: Boolean, why: String) = ui.post {
-        if (ok) { beep(ToneGenerator.TONE_PROP_BEEP2); sub.text = say("Hidden: $count of 5 · tap another spot, or Done hiding", "Escondidos: $count de 5 · toca otro lugar o Listo") }
+        if (ok) { beep(ToneGenerator.TONE_PROP_BEEP2); sub.text = say("Hidden: $count of ${HuntGL.MAX_ANIMALS} · tap another spot, or Done hiding", "Escondidos: $count de ${HuntGL.MAX_ANIMALS} · toca otro lugar o Listo") }
         else sub.text = when (why) {
-            "full" -> say("That's all 5", "Ya son 5")
+            "full" -> say("That's all ${HuntGL.MAX_ANIMALS}", "Ya son ${HuntGL.MAX_ANIMALS}")
             "tracking" -> say("Move the phone slowly so it sees the room", "Mueve el teléfono despacio para que vea el cuarto")
             else -> say("No surface there yet: move slowly, then tap again", "Aún no hay superficie ahí: muévete despacio y toca otra vez")
         }

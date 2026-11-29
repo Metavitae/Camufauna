@@ -81,7 +81,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         val KINDS = listOf(Kind("sombra", "Sombra", 0.8f, false), Kind("tapon", "Tapón", 2.0f, true),
             Kind("pico", "Pico", 0.5f, false),   // Pico: a toucan on his branch, 50 cm beak to tail (painted, Nov 28)
             Kind("trasto", "Trasto", 0.3f, false))   // Trasto: a capuchin sitting, 30 cm long = about 42 cm tall (Leonardo sheet + Hunyuan3D-2mv, Nov 28)
-        const val MAX_ANIMALS = 5
+        const val MAX_ANIMALS = 10   // founder Nov 28: "Why do we need to use only 5 animals?" -> up to 10, lighter bodies
     }
 
     val view: GLSurfaceView = GLSurfaceView(a).apply {
@@ -226,7 +226,21 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     }
 
     // ------------------------------------------------------------------ every frame
+    // smoothness meter for the founder's tests (10 animals on the 8T and the POCO): every 10 s of a hunt, one diary line
+    private var spT0 = 0L; private var spFrames = 0; private var spLast = 0L; private var spWorst = 0L
+    private fun speedMeter() {
+        val now = SystemClock.uptimeMillis()
+        if (mode != Mode.HUNT) { spT0 = 0L; return }
+        if (spT0 == 0L) { spT0 = now; spFrames = 0; spWorst = 0L; spLast = now; return }
+        spFrames++; spWorst = max(spWorst, now - spLast); spLast = now
+        if (now - spT0 >= 10_000) {
+            Diary.note("SPEED ${animals.size} animals · %.0f fps · slowest frame $spWorst ms".format(spFrames * 1000f / (now - spT0)))
+            spT0 = now; spFrames = 0; spWorst = 0L
+        }
+    }
+
     override fun onDrawFrame(g: GL10?) {
+        speedMeter()
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         val s = session ?: return
         try {
@@ -405,8 +419,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             val len = k.realM * sizeScale
             val needRaised = !k.floorOnly && chosen.count { raised(it.first) } < count / 2 && pool.any(raised)
             return pool.filter { !k.floorOnly || !raised(it) }.map { sp ->
-                // far enough from the others: at least 1 m, or 40% of the two animals' lengths together
-                val tooNear = chosen.any { (c, ck) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) < max(1f, (len + ck.realM * sizeScale) * 0.4f) }
+                // far enough from the others: at least 1 m (0.6 m when more than 5 share the room), or 40% of the two animals' lengths together
+                val apart = if (count > 5) 0.6f else 1f
+                val tooNear = chosen.any { (c, ck) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) < max(apart, (len + ck.realM * sizeScale) * 0.4f) }
                 val near = chosen.minOfOrNull { (c, _) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) } ?: 3f
                 val score = near * (0.7f + 0.6f * Math.random().toFloat()) + if (needRaised && raised(sp)) 1.5f else 0f
                 sp to (if (tooNear) -1f else score)
