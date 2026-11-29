@@ -462,7 +462,10 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         val up = { sp: Spot -> sp.pose.ty() - floorY }
         val onFloor = { sp: Spot -> up(sp) < 0.15f }
         // the cast for this round: a mix, every kind at least once when there is room for it
-        val cast = (KINDS.indices.toList() + List(count) { (Math.random() * KINDS.size).toInt() }).take(count).shuffled().map { KINDS[it] }
+        // founder Nov 29: "hide always as many different animals before repeating them" -> the whole cast once (shuffled), then again;
+        // the ones that need a raised place go first (they have the fewest places), then the floor ones
+        val cast = List((count + KINDS.size - 1) / KINDS.size) { KINDS.shuffled() }.flatten().take(count).sortedByDescending { it.lowM > 0f }
+        val used = HashMap<Kind, Int>()
         val chosen = ArrayList<Triple<Spot, Kind, Float>>()
         val pool = live.shuffled().toMutableList()
         /** a turn (degrees) where the whole body, nose to tail and side to side, stands on this surface, or null = it does not fit
@@ -489,8 +492,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             val needRaised = k.lowM <= 0f && !k.floorOnly && chosen.count { !onFloor(it.first) } < count / 2 && mine.any { !onFloor(it) }
             return mine.map { sp ->
                 // far enough from the others: at least 1 m (0.6 m when more than 5 share the room), or 40% of the two animals' lengths together
-                val apart = if (count > 5) 0.6f else 1f
-                val tooNear = chosen.any { (c, ck, _) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) < max(apart, (len + ck.realM * sizeScale) * 0.4f) }
+                // two small ones may share a table or shelf (35 cm apart), like on a real shelf
+                val apart0 = if (count > 5) 0.6f else 1f
+                val tooNear = chosen.any { (c, ck, _) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) < max(if (!onFloor(c) && !onFloor(sp)) 0.35f else apart0, (len + ck.realM * sizeScale) * 0.4f) }
                 val near = chosen.minOfOrNull { (c, _, _) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) } ?: 3f
                 val score = near * (0.7f + 0.6f * Math.random().toFloat()) + if (needRaised && !onFloor(sp)) 1.5f else 0f
                 sp to (if (tooNear) -1f else score)
@@ -498,14 +502,14 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         }
         for (want in cast) {
             if (pool.isEmpty()) break
-            // the animal asked for first, then the others from smallest to biggest
-            val tryKinds = listOf(want) + KINDS.filter { it != want }.sortedBy { it.realM }
+            // the animal asked for first, then the one used least so far (smallest first among equals): no six Trastos (founder test 0.9.0)
+            val tryKinds = listOf(want) + KINDS.filter { it != want }.sortedWith(compareBy<Kind>({ used[it] ?: 0 }, { it.realM }))
             var placed = false
             for (k in tryKinds) {
                 val best = bestSpot(k) ?: continue
                 val yaw = best.second
                 if (k != want) Diary.note("no place for ${want.label} at %.2f m: ${k.label} instead".format(want.realM * sizeScale))
-                chosen.add(Triple(best.first, k, yaw)); pool.remove(best.first); placed = true; break
+                chosen.add(Triple(best.first, k, yaw)); pool.remove(best.first); used[k] = (used[k] ?: 0) + 1; placed = true; break
             }
             if (!placed) Diary.note("no place left for any animal")
         }
