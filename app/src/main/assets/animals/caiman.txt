@@ -1,0 +1,4 @@
+painted 1
+height 0.18498
+width 0.51778
+eyes -0.33 0.13 0.05

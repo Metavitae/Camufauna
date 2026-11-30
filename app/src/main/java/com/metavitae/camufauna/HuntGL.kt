@@ -96,7 +96,11 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             // Nov 29, from Leonardo three-view sheets + Hunyuan3D-2mv: the ones that fly or climb never go on the floor
             Kind("lupa", "Lupa", 0.31f, 0.4f, 2.5f),     // spectacled owl, about 45 cm tall
             Kind("rizo", "Rizo", 0.45f, 0.4f, 2.5f),     // emerald tree boa, coiled about 45 cm across
-            Kind("vitral", "Vitral", 0.3f, 0.4f, 2.5f))  // veiled chameleon, 30 cm with its tail rolled   // Trasto: a capuchin sitting, 30 cm long = about 42 cm tall (Leonardo sheet + Hunyuan3D-2mv, Nov 28)
+            Kind("vitral", "Vitral", 0.3f, 0.4f, 2.5f),  // veiled chameleon, 30 cm with its tail rolled
+            // Nov 29 evening, new Leonardo sheets (founder: "we still have Leonardo for the missing"), painted by art/bake_paint.py
+            Kind("caiman", "Caimán", 1.6f, 0f, 0.1f),     // yacare caiman lying flat: the floor only
+            Kind("lento", "Lento", 0.35f, 0.6f, 2.5f),    // three-toed sloth sitting curled, about 50 cm tall: up high, never the floor
+            Kind("azulita", "Azulita", 0.08f, 0.3f, 2.5f)) // blue morpho resting, wings closed: tiny, never the floor   // Trasto: a capuchin sitting, 30 cm long = about 42 cm tall (Leonardo sheet + Hunyuan3D-2mv, Nov 28)
         const val MAX_ANIMALS = 10   // founder Nov 28: "Why do we need to use only 5 animals?" -> up to 10, lighter bodies
     }
 
