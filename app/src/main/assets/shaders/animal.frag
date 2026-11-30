@@ -4,6 +4,8 @@ varying vec2 vUv; varying vec3 vP; varying vec3 vNm; varying vec4 vClip; varying
 uniform sampler2D uCol; uniform samplerExternalOES uCam; uniform sampler2D uDepth;
 uniform vec2 uC0; uniform vec2 uC1; uniform vec2 uC2; uniform vec2 uC3;
 uniform float uBlend; uniform float uDepthOn; uniform float uShine; uniform float uAlpha; uniform float uOutline;
+uniform float uGlow;  // the reveal: a pulsing warm glow on the ones nobody found
+uniform vec3 uInk;    // the outline's colour (dark ink; orange on the ones nobody found)
 uniform vec3 uLight;   // the room light's colour tint only (brightness comes from uCtr)
 uniform vec2 uCtr;     // the animal's middle on screen (-1..1): the room's brightness right around it
 uniform float uPainted;   // 1 = it brings its own paint (vUv), 0 = painted from its sheet's three views
@@ -26,7 +28,7 @@ void main(){
   // 1 · the ink outline: one clean, even line around the body (it always stays, even at "lines only")
   if (uOutline > 0.0) {
     if (vis < 0.02) discard;
-    gl_FragColor = vec4(0.05, 0.04, 0.05, vis * uAlpha);
+    gl_FragColor = vec4(uInk, vis * max(uAlpha, step(0.01, uGlow)));
     return;
   }
   // 2 · the body, painted from the sheet like Six Suns GP's ships: each part takes ONE view (flank = side, face = front,
@@ -63,6 +65,7 @@ void main(){
   vec3 ea = vP - uEyeA; vec3 eb = vP - uEyeB;
   float sh = uShine * (exp(-dot(ea, ea) / 0.0006) + exp(-dot(eb, eb) / 0.0006));
   rgb += vec3(1.0, 0.85, 0.45) * sh * 1.6;
+  rgb = mix(rgb, vec3(1.0, 0.62, 0.2), uGlow);
   outA = max(outA, min(1.0, sh));
   if (outA * vis < 0.02) discard;
   gl_FragColor = vec4(rgb, outA * vis * uAlpha);

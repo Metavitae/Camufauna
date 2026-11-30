@@ -301,13 +301,19 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         val n = g.animals.count { it.found }
         Diary.note("hunt ended: $why · found $n of ${g.animals.size} in $secs s")
         beep(ToneGenerator.TONE_PROP_PROMPT)
-        // show everyone where they were: all animals in full colour
+        // show everyone where they were: the ones nobody found glow orange and the dot at the edge points to them
+        // (founder test 0.9.5: "the reveal at the end has to make more noticeable the ones we missed")
+        val missed = g.animals.filter { !it.found }
+        missed.forEach { it.missed = true }
         g.animals.forEach { it.found = true }
+        if (missed.isNotEmpty()) Diary.note("end: missed " + missed.joinToString { "#${it.id} ${it.kind.label}" })
         message(say("Game over · $why", "Fin · $why"), say("You found $n of ${g.animals.size}", "Encontraste $n de ${g.animals.size}"),
-            say("Look around: every animal now shows where it was", "Mira alrededor: cada animal se ve donde estaba"))
+            if (missed.isEmpty()) say("Every animal found!", "¡Encontraste a todos!")
+            else say("Missed: ", "Te faltaron: ") + missed.joinToString(", ") { it.kind.label } +
+                say(" · they glow orange · follow the dot", " · brillan en naranja · sigue el punto"))
         bar.removeAllViews()
-        bar.addView(btn(say("Play again", "Jugar otra vez"), primary = true) { g.clearAll(); Diary.note("play again"); hidePhase() }, wide(0, 0))
-        bar.addView(btn(say("Change the game", "Cambiar el juego"), quiet = true) { Diary.note("change the game"); setupCard(1) }, wide(8, 0))
+        bar.addView(btn(say("Play again", "Jugar otra vez"), primary = true) { hint(null); g.clearAll(); Diary.note("play again"); hidePhase() }, wide(0, 0))
+        bar.addView(btn(say("Change the game", "Cambiar el juego"), quiet = true) { hint(null); Diary.note("change the game"); setupCard(1) }, wide(8, 0))
     }
 
     // ------------------------------------------------------------------ HuntGL callbacks (GL thread)

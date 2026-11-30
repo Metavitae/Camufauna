@@ -53,6 +53,8 @@ class Kind(val name: String, val label: String, val realM: Float, val lowM: Floa
 /** A hidden animal: a 3D body pinned to the room at its feet, turned to [yawDeg] (it stays put: walk around it). widthM = its length in metres. */
 class Animal(val id: Int, val kind: Kind, @Volatile var anchor: Anchor, @Volatile var widthM: Float, val blend: Float, val period: Float, val phase: Float, val yawDeg: Float) {
     @Volatile var found = false
+    /** the round ended and nobody found it: the reveal makes it stand out (founder test 0.9.5) */
+    @Volatile var missed = false
     /** when its pin went on hold (0 = tracking) */
     var pausedSince = 0L
 }
@@ -332,7 +334,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             if (ask > 0) { autoHideAsk = 0; pickSpots(ask) }
 
             val t2 = System.nanoTime(); drawAnimals(eye, haveDepth); tDraw += System.nanoTime() - t2
-            if (mode == Mode.HUNT && ok) hintCheck()
+            if ((mode == Mode.HUNT || mode == Mode.DONE) && ok) hintCheck()
             pinCheck(eye)
         } catch (e: Exception) {
             Diary.note("frame error: ${e.javaClass.simpleName} ${e.message}")
@@ -480,14 +482,25 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // Founder test 0.8.2: "some of them were flying" -> a place whose plane moved more than 10 cm up or down from where the
         // phone saw it has nothing real under it any more: dropped.
         // (the places themselves follow their planes now, and keep what the games taught them)
+        // Founder test 0.9.5, round 4: 342 places shrank to 72 (Google AR re-drew its surfaces after 7 minutes, so most places'
+        // own planes moved or stopped, and the tables went: 5 raised animals had no place). Now a place whose own plane went
+        // is handed to any live surface right under it at about the same height; it is dropped only if nothing real is there.
+        val livePlanes = runCatching { session?.getAllTrackables(Plane::class.java)?.filter {
+            it.trackingState == TrackingState.TRACKING && it.subsumedBy == null && it.type == Plane.Type.HORIZONTAL_UPWARD_FACING } }
+            .getOrNull() ?: emptyList()
+        var rehomed = 0
         val all = spots.filter { sp ->
-            var pl = sp.trackable as? Plane ?: return@filter false
-            while (pl.subsumedBy != null) pl = pl.subsumedBy!!
-            if (pl.trackingState == TrackingState.STOPPED) return@filter false
-            if (abs(pl.centerPose.ty() - sp.pose.ty()) > 0.1f) return@filter false
-            sp.pose = com.google.ar.core.Pose.makeTranslation(sp.pose.tx(), pl.centerPose.ty(), sp.pose.tz()); sp.trackable = pl
+            var pl = sp.trackable as? Plane
+            while (pl?.subsumedBy != null) pl = pl.subsumedBy
+            val own = pl != null && pl.trackingState != TrackingState.STOPPED && abs(pl.centerPose.ty() - sp.pose.ty()) <= 0.1f
+            val home = if (own) pl!! else livePlanes.firstOrNull { lp ->
+                abs(lp.centerPose.ty() - sp.pose.ty()) <= 0.1f &&
+                    lp.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(sp.pose.tx(), lp.centerPose.ty(), sp.pose.tz()))
+            }?.also { rehomed++ } ?: return@filter false
+            sp.pose = com.google.ar.core.Pose.makeTranslation(sp.pose.tx(), home.centerPose.ty(), sp.pose.tz()); sp.trackable = home
             true
         }
+        if (rehomed > 0) Diary.note("places: $rehomed moved onto the surface Google AR now sees under them")
         if (all.isEmpty()) { ui.autoHidden(0, "nospots"); return }
         // only places seen from two corners or more (real); if the room gave too few, the once-seen ones fill in
         val sure = all.filter { it.confirmed }
@@ -637,7 +650,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         GLES20.glUniform2f(u("uC2"), camUv[4], camUv[5]); GLES20.glUniform2f(u("uC3"), camUv[6], camUv[7])
         GLES20.glUniform3f(u("uLight"), light[0], light[1], light[2])
         // at the end everyone is shown where they were, even behind real things
-        GLES20.glUniform1f(u("uDepthOn"), if (haveDepth && mode != Mode.DONE) 1f else 0f)
+        val depthOn = haveDepth && mode != Mode.DONE
         GLES20.glUniform1i(u("uCol"), 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTex); GLES20.glUniform1i(u("uCam"), 2)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE3); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthTex); GLES20.glUniform1i(u("uDepth"), 3)
@@ -671,10 +684,19 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             else GLES20.glUniform2f(u("uCtr"), 0f, 0f)
             // found animals show in full colour; hiding shows what the hunter will get
             GLES20.glUniform1f(u("uBlend"), if (an.found) 0f else an.blend)
-            GLES20.glUniform1f(u("uShine"), if (mode == Mode.HUNT && !an.found) tell(t, an) else 0f)
-            GLES20.glUniform1f(u("uAlpha"), 1f)
+            // founder test 0.9.5: "why do figures disappear when already found?" -> they were still hidden behind whatever Google
+            // AR's depth put in front of them (noisy past ~2 m). Once found, an animal always shows.
+            GLES20.glUniform1f(u("uDepthOn"), if (depthOn && !an.found) 1f else 0f)
+            // the reveal: the ones nobody found pulse with a thick orange line and a glow; the found ones step back a little
+            val pulse = 0.5f + 0.5f * kotlin.math.sin(SystemClock.uptimeMillis() / 1000f * 5f)
+            val missedNow = mode == Mode.DONE && an.missed
+            GLES20.glUniform1f(u("uShine"), if (mode == Mode.HUNT && !an.found) tell(t, an) else if (missedNow) 1f else 0f)
+            GLES20.glUniform1f(u("uGlow"), if (missedNow) 0.25f + 0.35f * pulse else 0f)
+            GLES20.glUniform1f(u("uAlpha"), if (mode == Mode.DONE && !an.missed && animals.any { it.missed }) 0.55f else 1f)
+            GLES20.glUniform3f(u("uInk"), if (missedNow) 1f else 0.05f, if (missedNow) 0.45f else 0.04f, if (missedNow) 0.08f else 0.05f)
             // a · the ink outline: the body pushed out about 6 mm and drawn from behind = one clean, even line around it
-            GLES20.glCullFace(GLES20.GL_FRONT); GLES20.glUniform1f(u("uOutline"), 0.006f / an.widthM)
+            GLES20.glCullFace(GLES20.GL_FRONT)
+            GLES20.glUniform1f(u("uOutline"), (if (missedNow) 0.012f + 0.010f * pulse else 0.006f) / an.widthM)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, k.verts)
             // b · the body itself
             GLES20.glCullFace(GLES20.GL_BACK); GLES20.glUniform1f(u("uOutline"), 0f)
@@ -720,7 +742,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         }
         if (mode == Mode.DONE && lastModeSeen == Mode.HUNT) {
             // the places learn: the ones nobody found this round count as hard
-            for (an in animals) if (!an.found) hiddenAt[an.id]?.let { it.missed++ }
+            for (an in animals) if (an.missed) hiddenAt[an.id]?.let { it.missed++ }
             hiddenAt.clear()
             for (an in animals) {
                 val p = an.anchor.pose
@@ -736,8 +758,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     private fun hintCheck() {
         val now = SystemClock.uptimeMillis()
         val quiet = now - max(huntStartedAt + 15_000, lastFindAt)   // first hint after 45 s, then every 25 s with no find
-        val show = quiet > 30_000 && (quiet % 25_000) < 2_500
-        val target = if (show) animals.filter { !it.found }.minByOrNull { an ->
+        // at the end the dot always points to the nearest one you missed
+        val show = if (mode == Mode.DONE) true else quiet > 30_000 && (quiet % 25_000) < 2_500
+        val target = if (show) animals.filter { if (mode == Mode.DONE) it.missed else !it.found }.minByOrNull { an ->
             val p = an.anchor.pose; val e = viewM
             // distance from the view direction
             val vx = e[0] * p.tx() + e[4] * p.ty() + e[8] * p.tz() + e[12]
@@ -752,7 +775,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // in front and on screen: no hint needed
         val sp = toScreen(floatArrayOf(p.tx(), p.ty(), p.tz()))
         if (vz < 0 && sp != null && sp[0] in 0f..w.toFloat() && sp[1] in 0f..h.toFloat()) { if (hintShowing) { hintShowing = false; ui.hint(null) }; return }
-        if (!hintShowing) Diary.note("hint shown toward #${target.id}")
+        if (!hintShowing) Diary.note((if (mode == Mode.DONE) "end: pointing to missed #" else "hint shown toward #") + target.id)
         hintShowing = true
         ui.hint(atan2(vy, vx))
     }
