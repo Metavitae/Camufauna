@@ -140,6 +140,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     val animals = CopyOnWriteArrayList<Animal>()
     private var nextId = 1
     var huntStartedAt = 0L
+    /** when the hunt's time runs out (the last minute makes the hidden ones move) */
+    @Volatile var huntEndsAt = 0L
+    private var lastMinuteNoted = false
     private var lastFindAt = 0L
     private var lastTrackOk = true
 
@@ -334,7 +337,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             // founder Nov 29: "every game as a new reading for places on the room" -> the hunt keeps reading it too (lighter: every 12th frame)
             if (mode == Mode.HUNT && ok) { val t1 = System.nanoTime(); collectSpots(frame, eye, hunting = true); tRead += System.nanoTime() - t1 }
             val ask = autoHideAsk
-            if (ask > 0) { autoHideAsk = 0; pickSpots(ask) }
+            if (ask > 0) { autoHideAsk = 0; pickSpots(ask, eye) }
 
             val t2 = System.nanoTime(); drawAnimals(eye, haveDepth); tDraw += System.nanoTime() - t2
             if (mode == Mode.HUNT && ok) { if (sightFrame % 6 == 0) sightCheck(eye, haveDepth); sightFrame++ } else lastSightMs = 0L
@@ -387,6 +390,14 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         for (an in animals) {
             if (an.found) continue
             val p = an.anchor.pose
+            // on screen = any part of its body box in view (0.9.7 diary: Trasto and Caimán found but "on screen 0 s", because
+            // only the middle of the body was checked and they were found by a head or tail at the screen edge)
+            val bodySeen = corners(an).any { c -> val q = FloatArray(4); Matrix.multiplyMV(q, 0, vp, 0, c, 0)
+                q[3] > 0.05f && abs(q[0] / q[3]) <= 1f && abs(q[1] / q[3]) <= 1f }
+            if (bodySeen) {
+                val dist0 = dist(p.tx() - eye.tx(), p.ty() + an.widthM * an.kind.h * 0.3f - eye.ty(), p.tz() - eye.tz())
+                an.onScreenS += dt; if (dist0 < 4f) an.nearS += dt; an.closestM = min(an.closestM, dist0)
+            }
             for (k in floatArrayOf(0.3f, 0.6f)) {
                 val wx = p.tx(); val wy = p.ty() + an.widthM * an.kind.h * k; val wz = p.tz()
                 val v = floatArrayOf(wx, wy, wz, 1f); val c = FloatArray(4); Matrix.multiplyMV(c, 0, vp, 0, v, 0)
@@ -394,7 +405,6 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 val nx = c[0] / c[3]; val ny = c[1] / c[3]
                 if (abs(nx) > 0.95f || abs(ny) > 0.95f) continue
                 val dist = dist(wx - eye.tx(), wy - eye.ty(), wz - eye.tz())
-                if (k == 0.3f) { an.onScreenS += dt; if (dist < 4f) an.nearS += dt; an.closestM = min(an.closestM, dist) }
                 if (!haveDepth || d == null || depthW == 0) continue
                 val sx = nx * 0.5f + 0.5f; val sy = ny * 0.5f + 0.5f
                 val u = (camUv[0] + (camUv[2] - camUv[0]) * sx) * (1 - sy) + (camUv[4] + (camUv[6] - camUv[4]) * sx) * sy
@@ -513,7 +523,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
      * Pick [count] spots far apart (at least the animal's width, never under 1 m), mixing floor and raised places,
      * with some chance in it so two rounds in the same room are not the same.
      */
-    private fun pickSpots(count: Int) {
+    private fun pickSpots(count: Int, eye: com.google.ar.core.Pose) {
         val s = session ?: return
         animals.forEach { it.anchor.detach() }; animals.clear(); nextId = 1; hiddenAt.clear()
         // Founder test 0.4.0, round 2: 129 places kept but only 14 "live" (Google AR merges planes as it learns the room), and two
@@ -556,6 +566,16 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // founder Nov 29: "hide always as many different animals before repeating them" -> the whole cast once (shuffled), then again;
         // the ones that need a raised place go first (they have the fewest places), then the floor ones
         val cast = List((count + KINDS.size - 1) / KINDS.size) { KINDS.shuffled() }.flatten().take(count).sortedByDescending { it.lowM > 0f }
+        // founder test 0.9.7, round 1: six of ten found in the first 10 s, right where he stood when the app hid them.
+        // Where he stands and looks now is the start: within 1.5 m of him, or in front of him (35 deg either side) within 4 m.
+        // At most 2 of 10 (1 of 5) go there, and those score lower; the cap is let go only when nothing else is left.
+        val fwd = eye.zAxis.let { z -> val l = sqrt(z[0] * z[0] + z[2] * z[2]).coerceAtLeast(1e-4f); floatArrayOf(-z[0] / l, -z[2] / l) }
+        val atStart = { sp: Spot ->
+            val dx = sp.pose.tx() - eye.tx(); val dz = sp.pose.tz() - eye.tz(); val d = sqrt(dx * dx + dz * dz)
+            d < 1.5f || (d < 4f && (dx * fwd[0] + dz * fwd[1]) / d > 0.82f)
+        }
+        val startCap = max(1, count / 5)
+        var strictStart = true
         val used = HashMap<Kind, Int>()
         val chosen = ArrayList<Triple<Spot, Kind, Float>>()
         val pool = live.shuffled().toMutableList()
@@ -590,8 +610,10 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 // the level picks places by what the games taught: easy = places found quickly, hard = places that took long or were
                 // missed (blend 0 = easiest .. 1 = hardest); a place with no game yet sits in the middle
                 val hard = sp.hardness; val fitLevel = if (hard == null) 0.5f else 1f - abs(hard - blend)
-                val score = near * (0.7f + 0.6f * Math.random().toFloat()) + (if (needRaised && !onFloor(sp)) 1.5f else 0f) + 1.2f * fitLevel
-                sp to (if (tooNear) -1f else score)
+                val start = atStart(sp)
+                val startFull = strictStart && start && chosen.count { atStart(it.first) } >= startCap
+                val score = near * (0.7f + 0.6f * Math.random().toFloat()) + (if (needRaised && !onFloor(sp)) 1.5f else 0f) + 1.2f * fitLevel - (if (start) 1.5f else 0f)
+                sp to (if (tooNear || startFull) -1f else score)
             }.filter { it.second >= 0f }.sortedByDescending { it.second }.firstNotNullOfOrNull { (sp, _) -> fits(sp, k, len)?.let { sp to it } }
         }
         for (want in cast) {
@@ -603,11 +625,15 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             val others = KINDS.filter { it != want }.sortedWith(compareBy<Kind>({ used[it] ?: 0 }, { it.realM }))
             val tryKinds = (listOf(want) + others).filter { (used[it] ?: 0) < cap } + others.filter { (used[it] ?: 0) >= cap }
             var placed = false
+            for (pass in 0..1) {
+            if (placed || (pass == 1 && !strictStart)) break
+            if (pass == 1) { strictStart = false; Diary.note("start view: cap let go, no other place left") }
             for (k in tryKinds) {
                 val best = bestSpot(k) ?: continue
                 val yaw = best.second
                 if (k != want) Diary.note("no place for ${want.label} at %.2f m: ${k.label} instead".format(want.realM * sizeScale))
                 chosen.add(Triple(best.first, k, yaw)); pool.remove(best.first); used[k] = (used[k] ?: 0) + 1; placed = true; break
+            }
             }
             if (!placed) Diary.note("no place left for any animal")
         }
@@ -618,7 +644,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             animals.add(an); hiddenAt[an.id] = sp
             Diary.note("app hid #${an.id} ${k.label}: on ${if (onFloor(sp)) "floor" else sp.kind} · %.2f m above the floor · size %.2f m · seen from %d corners · blend %.2f".format(up(sp), an.widthM, sp.seenFrom.size, blend))
         }
-        Diary.note("app hiding: ${animals.size} of $count asked · from ${live.size} spots")
+        Diary.note("app hiding: ${animals.size} of $count asked · from ${live.size} spots · ${chosen.count { atStart(it.first) }} near or in view of the start (cap $startCap) · ${pool.count(atStart)} start places unused")
         ui.autoHidden(animals.size, if (animals.size < count) "fewspots" else "")
     }
 
@@ -627,7 +653,11 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     private fun model(an: Animal): FloatArray {
         val p = an.anchor.pose
         Matrix.setIdentityM(modelM, 0); Matrix.translateM(modelM, 0, p.tx(), p.ty(), p.tz())
-        Matrix.rotateM(modelM, 0, an.yawDeg, 0f, 1f, 0f); Matrix.scaleM(modelM, 0, an.widthM, an.widthM, an.widthM)
+        // founder test 0.9.7 (Trasto and Tapón in view 27 s and 38 s from 3.3 m, never spotted) + his Nov 27 idea "hunters need
+        // things to follow": in the last minute every hidden one turns its head a little and hops, every 4.5-7.5 s
+        val tw = twitch(an)
+        if (tw > 0f) Matrix.translateM(modelM, 0, 0f, an.widthM * 0.05f * tw, 0f)
+        Matrix.rotateM(modelM, 0, an.yawDeg + 12f * tw * (if (an.id % 2 == 0) 1f else -1f), 0f, 1f, 0f); Matrix.scaleM(modelM, 0, an.widthM, an.widthM, an.widthM)
         return modelM
     }
 
@@ -755,7 +785,15 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     /** eye-shine pulse: about 0.7 s, every 9-15 s per animal */
     private fun tell(t: Float, an: Animal): Float {
         val x = ((t + an.phase) % an.period)
-        return if (x < 0.7f) (1f - abs(x / 0.35f - 1f)).coerceIn(0f, 1f) else 0f
+        return max(twitch(an), if (x < 0.7f) (1f - abs(x / 0.35f - 1f)).coerceIn(0f, 1f) else 0f)
+    }
+
+    /** the last-minute move: 0..1 for 0.6 s, every half of its tell period, only while hunted and not found */
+    private fun twitch(an: Animal): Float {
+        if (mode != Mode.HUNT || an.found || huntEndsAt == 0L) return 0f
+        val now = SystemClock.uptimeMillis(); if (huntEndsAt - now > 60_000L) return 0f
+        val x = ((now - huntStartedAt) / 1000f + an.phase) % (an.period * 0.5f)
+        return if (x < 0.6f) sin(x / 0.6f * Math.PI.toFloat()) else 0f
     }
 
     // ------------------------------------------------------------------ hint: a glow at the screen edge toward the nearest animal
@@ -782,6 +820,11 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             val bad = animals.filter { !it.found && it.anchor.trackingState != TrackingState.TRACKING }
             if (bad.isNotEmpty()) Diary.note("pins not tracking: " + bad.joinToString { "#${it.id} ${it.anchor.trackingState}" })
         }
+        if (mode == Mode.HUNT && huntEndsAt > 0L && huntEndsAt - now <= 60_000L && !lastMinuteNoted) {
+            lastMinuteNoted = true
+            Diary.note("last minute: the ${animals.count { !it.found }} still hidden start to move")
+        }
+        if (mode != Mode.HUNT) lastMinuteNoted = false
         if (mode == Mode.DONE && lastModeSeen == Mode.HUNT) {
             // the places learn: the ones nobody found this round count as hard
             for (an in animals) if (an.missed) hiddenAt[an.id]?.let { it.missed++ }
@@ -794,7 +837,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                     dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz()), if (on) "on screen" else "off screen"))
                 // what the hunter could have seen of it before it was found or the time ran out
                 val pct = { n: Int -> if (an.depthLooks == 0) "no depth" else "${n * 100 / an.depthLooks}%" }
-                Diary.note("sight #${an.id} ${an.kind.label} (${if (an.missed) "MISSED" else "found"}): on screen %.0f s, %.0f s of it within 4 m, closest %.1f m · depth hid it %s (old rule), %s (0.9.7 rule)".format(
+                Diary.note("sight #${an.id} ${an.kind.label} (${if (an.missed) "MISSED" else "found"}): on screen %.1f s, %.1f s of it within 4 m, closest %.1f m · depth hid it %s (old rule), %s (0.9.7 rule)".format(
                     an.onScreenS, an.nearS, if (an.closestM > 90f) -1f else an.closestM, pct(an.hidOld), pct(an.hidNew)))
             }
         }

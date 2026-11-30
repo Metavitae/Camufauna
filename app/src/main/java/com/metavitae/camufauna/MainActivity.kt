@@ -272,7 +272,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         cover.visibility = View.GONE
         g.huntStartedAt = SystemClock.uptimeMillis()
         g.mode = HuntGL.Mode.HUNT
-        huntEndsAt = g.huntStartedAt + huntMinutes * 60_000L
+        huntEndsAt = g.huntStartedAt + huntMinutes * 60_000L; g.huntEndsAt = huntEndsAt
         beep(ToneGenerator.TONE_PROP_ACK)
         Diary.note("hunt started · $huntMinutes min · ${g.animals.size} hidden")
         bar.removeAllViews()

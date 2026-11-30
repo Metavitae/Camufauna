@@ -25,6 +25,11 @@ th = np.radians(float(opt.get("turn", 0)))                                 # a t
 v = np.stack([v[:, 0] * np.cos(th) + v[:, 2] * np.sin(th), v[:, 1], -v[:, 0] * np.sin(th) + v[:, 2] * np.cos(th)], 1)
 v -= [(v[:, 0].max() + v[:, 0].min()) / 2, v[:, 1].min(), (v[:, 2].max() + v[:, 2].min()) / 2]
 v /= v[:, 0].max() - v[:, 0].min()
+if "cut" in opt:   # Hunyuan sometimes paints a thin floor slab under the feet: drop faces lying wholly below cut (share of length), refit
+    low = (v[f][:, :, 1] < float(opt["cut"])).all(1); keep = np.unique(f[~low])
+    remap = np.full(len(v), -1); remap[keep] = np.arange(len(keep)); f = remap[f[~low]]; v = v[keep]; uv = uv[keep]; k = v
+    v -= [(k[:, 0].max() + k[:, 0].min()) / 2, k[:, 1].min(), (k[:, 2].max() + k[:, 2].min()) / 2]
+    v /= k[:, 0].max() - k[:, 0].min(); print(f"floor slab cut ({low.sum()} faces)")
 # smooth normals from the welded shape (UV seams split vertices; the light must not show the seams)
 w = trimesh.Trimesh(v, f, process=False); w.merge_vertices(merge_tex=True, merge_norm=True)
 key = {tuple(np.round(p, 6)): i for i, p in enumerate(w.vertices)}
