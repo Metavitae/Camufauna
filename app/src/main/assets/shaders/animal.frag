@@ -23,7 +23,9 @@ void main(){
     float realM = dot(depthRA, vec2(255.0, 65280.0)) / 1000.0;
     // founder test b7: "like a phantom, half of it then the whole thing": the room's depth gets noisy past ~2 m and switched
     // parts of the animal off. Now it hides only where something real is clearly in front (more than ~25 cm), with a soft edge.
-    if (realM > 0.05) vis = clamp((realM - vDepth + 0.25) / 0.15, 0.0, 1.0);
+    // founder test 0.9.6: walked past a 1.3 m caiman twice and never saw it: the floor's noisy depth hid floor animals.
+    // Now only something clearly in front AND within 1.5 m of the phone hides an animal (up close the depth is right).
+    if (realM > 0.05 && realM < 1.5) vis = clamp((realM - vDepth + 0.25) / 0.15, 0.0, 1.0);
   }
   // 1 · the ink outline: one clean, even line around the body (it always stays, even at "lines only")
   if (uOutline > 0.0) {

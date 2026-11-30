@@ -295,6 +295,8 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private fun endHunt(why: String) {
         val g = gl ?: return
         if (g.mode != HuntGL.Mode.HUNT) return
+        // the missed ones are marked before the drawing thread sees the round end (else it can count them as found)
+        g.animals.filter { !it.found }.forEach { it.missed = true }
         g.mode = HuntGL.Mode.DONE
         hint(null)
         val secs = (SystemClock.uptimeMillis() - g.huntStartedAt) / 1000
@@ -303,8 +305,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         beep(ToneGenerator.TONE_PROP_PROMPT)
         // show everyone where they were: the ones nobody found glow orange and the dot at the edge points to them
         // (founder test 0.9.5: "the reveal at the end has to make more noticeable the ones we missed")
-        val missed = g.animals.filter { !it.found }
-        missed.forEach { it.missed = true }
+        val missed = g.animals.filter { it.missed }
         g.animals.forEach { it.found = true }
         if (missed.isNotEmpty()) Diary.note("end: missed " + missed.joinToString { "#${it.id} ${it.kind.label}" })
         message(say("Game over · $why", "Fin · $why"), say("You found $n of ${g.animals.size}", "Encontraste $n de ${g.animals.size}"),

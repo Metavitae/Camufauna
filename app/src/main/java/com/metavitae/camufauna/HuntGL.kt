@@ -57,6 +57,9 @@ class Animal(val id: Int, val kind: Kind, @Volatile var anchor: Anchor, @Volatil
     @Volatile var missed = false
     /** when its pin went on hold (0 = tracking) */
     var pausedSince = 0L
+    // what the hunter could see of it (founder test 0.9.6: "I walked around these places a couple of times and never saw them")
+    var onScreenS = 0f; var nearS = 0f; var closestM = 99f
+    var depthLooks = 0; var hidOld = 0; var hidNew = 0
 }
 
 /**
@@ -334,6 +337,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             if (ask > 0) { autoHideAsk = 0; pickSpots(ask) }
 
             val t2 = System.nanoTime(); drawAnimals(eye, haveDepth); tDraw += System.nanoTime() - t2
+            if (mode == Mode.HUNT && ok) { if (sightFrame % 6 == 0) sightCheck(eye, haveDepth); sightFrame++ } else lastSightMs = 0L
             if ((mode == Mode.HUNT || mode == Mode.DONE) && ok) hintCheck()
             pinCheck(eye)
         } catch (e: Exception) {
@@ -355,16 +359,54 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         }
     }
 
+    // a copy of the room's depth now and then, so the diary can say whether it hid an animal (0.9.7 measuring)
+    private var depthCopy: ByteArray? = null; private var depthW = 0; private var depthH = 0; private var depthStride = 0
+    private var sightFrame = 0; private var lastSightMs = 0L
     private fun uploadDepth(frame: Frame): Boolean {
         return try {
             frame.acquireDepthImage16Bits().use { img ->
                 val p = img.planes[0]
+                if (mode == Mode.HUNT && sightFrame % 6 == 0) {
+                    val b = p.buffer.duplicate(); b.position(0)
+                    val n = b.remaining(); val c = depthCopy?.takeIf { it.size == n } ?: ByteArray(n).also { depthCopy = it }
+                    b.get(c); depthW = img.width; depthH = img.height; depthStride = p.rowStride
+                }
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthTex)
                 GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE_ALPHA, img.width, img.height, 0,
                     GLES20.GL_LUMINANCE_ALPHA, GLES20.GL_UNSIGNED_BYTE, p.buffer)
             }
             true
         } catch (e: Exception) { false }   // no depth yet (first second, or too dark)
+    }
+
+    /** For each animal not found yet: was it on screen, how near, and did the room's depth hide it (the old rule:
+     *  anything 25 cm in front at any distance; the 0.9.7 rule: only things within 1.5 m of the phone). */
+    private fun sightCheck(eye: com.google.ar.core.Pose, haveDepth: Boolean) {
+        val now = SystemClock.uptimeMillis(); val dt = if (lastSightMs == 0L) 0f else ((now - lastSightMs) / 1000f).coerceAtMost(0.5f); lastSightMs = now
+        val d = depthCopy
+        for (an in animals) {
+            if (an.found) continue
+            val p = an.anchor.pose
+            for (k in floatArrayOf(0.3f, 0.6f)) {
+                val wx = p.tx(); val wy = p.ty() + an.widthM * an.kind.h * k; val wz = p.tz()
+                val v = floatArrayOf(wx, wy, wz, 1f); val c = FloatArray(4); Matrix.multiplyMV(c, 0, vp, 0, v, 0)
+                if (c[3] <= 0.05f) continue
+                val nx = c[0] / c[3]; val ny = c[1] / c[3]
+                if (abs(nx) > 0.95f || abs(ny) > 0.95f) continue
+                val dist = dist(wx - eye.tx(), wy - eye.ty(), wz - eye.tz())
+                if (k == 0.3f) { an.onScreenS += dt; if (dist < 4f) an.nearS += dt; an.closestM = min(an.closestM, dist) }
+                if (!haveDepth || d == null || depthW == 0) continue
+                val sx = nx * 0.5f + 0.5f; val sy = ny * 0.5f + 0.5f
+                val u = (camUv[0] + (camUv[2] - camUv[0]) * sx) * (1 - sy) + (camUv[4] + (camUv[6] - camUv[4]) * sx) * sy
+                val vv = (camUv[1] + (camUv[3] - camUv[1]) * sx) * (1 - sy) + (camUv[5] + (camUv[7] - camUv[5]) * sx) * sy
+                val px = (u * depthW).toInt().coerceIn(0, depthW - 1); val py = (vv * depthH).toInt().coerceIn(0, depthH - 1)
+                val i = py * depthStride + px * 2
+                if (i + 1 >= d.size) continue
+                val realM = ((d[i].toInt() and 255) or ((d[i + 1].toInt() and 255) shl 8)) / 1000f
+                an.depthLooks++
+                if (realM > 0.05f && realM < dist - 0.25f) { an.hidOld++; if (realM < 1.5f) an.hidNew++ }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ taps
@@ -750,6 +792,10 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 val on = sp != null && sp[0] in 0f..w.toFloat() && sp[1] in 0f..h.toFloat()
                 Diary.note("end #${an.id} ${an.kind.label}: pin ${an.anchor.trackingState} · %.1f m away · %s".format(
                     dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz()), if (on) "on screen" else "off screen"))
+                // what the hunter could have seen of it before it was found or the time ran out
+                val pct = { n: Int -> if (an.depthLooks == 0) "no depth" else "${n * 100 / an.depthLooks}%" }
+                Diary.note("sight #${an.id} ${an.kind.label} (${if (an.missed) "MISSED" else "found"}): on screen %.0f s, %.0f s of it within 4 m, closest %.1f m · depth hid it %s (old rule), %s (0.9.7 rule)".format(
+                    an.onScreenS, an.nearS, if (an.closestM > 90f) -1f else an.closestM, pct(an.hidOld), pct(an.hidNew)))
             }
         }
         lastModeSeen = mode
