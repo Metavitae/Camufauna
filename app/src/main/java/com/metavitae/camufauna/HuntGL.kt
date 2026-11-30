@@ -133,6 +133,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
     // GL
     private var camTex = 0; private var camProg = 0; private var aniProg = 0; private var shadowProg = 0
+    private val aniLoc = HashMap<String, Int>(); private val shLoc = HashMap<String, Int>()
     private val modelM = FloatArray(16)
     private var depthTex = 0
     private var w = 1; private var h = 1
@@ -225,6 +226,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             "attribute vec2 p; attribute vec2 t; varying vec2 v; void main(){ v=t; gl_Position=vec4(p,0.0,1.0); }",
             "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 v; uniform samplerExternalOES s; void main(){ gl_FragColor=vec4(texture2D(s,v).rgb,1.0); }")
         aniProg = program(asset("shaders/animal.vert"), asset("shaders/animal.frag"))
+        aniLoc.clear(); shLoc.clear()   // a new GL context = new places
         shadowProg = program(asset("shaders/shadow.vert"), asset("shaders/shadow.frag"))
         // the 3D bodies: x y z nx ny nz per vertex (art/glb_to_mesh.py)
         for (k in KINDS) runCatching {
@@ -498,7 +500,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 // far enough from the others: at least 1 m (0.6 m when more than 5 share the room), or 40% of the two animals' lengths together
                 // two small ones may share a table or shelf (35 cm apart), like on a real shelf
                 val apart0 = if (count > 5) 0.6f else 1f
-                val tooNear = chosen.any { (c, ck, _) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) < max(if (!onFloor(c) && !onFloor(sp)) 0.35f else apart0, (len + ck.realM * sizeScale) * 0.4f) }
+                val tooNear = chosen.any { (c, ck, _) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) < max(if (!onFloor(c) && !onFloor(sp)) 0.35f else apart0, (len + ck.realM * sizeScale) * (if (onFloor(sp)) 0.3f else 0.4f)) }
                 val near = chosen.minOfOrNull { (c, _, _) -> dist(c.pose.tx() - sp.pose.tx(), 0f, c.pose.tz() - sp.pose.tz()) } ?: 3f
                 val score = near * (0.7f + 0.6f * Math.random().toFloat()) + if (needRaised && !onFloor(sp)) 1.5f else 0f
                 sp to (if (tooNear) -1f else score)
@@ -506,8 +508,12 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         }
         for (want in cast) {
             if (pool.isEmpty()) break
-            // the animal asked for first, then the one used least so far (smallest first among equals): no six Trastos (founder test 0.9.0)
-            val tryKinds = listOf(want) + KINDS.filter { it != want }.sortedWith(compareBy<Kind>({ used[it] ?: 0 }, { it.realM }))
+            // the animal asked for first, then the one used least so far (smallest first among equals): no six Trastos (founder test 0.9.0).
+            // Founder test 0.9.3 (small room): Azulita three times while Caimán, Pico and Vitral were missing -> no kind more than
+            // twice while another one still has a place; only when nothing else fits may one come a third time.
+            val cap = (count + KINDS.size - 1) / KINDS.size + 1
+            val others = KINDS.filter { it != want }.sortedWith(compareBy<Kind>({ used[it] ?: 0 }, { it.realM }))
+            val tryKinds = (listOf(want) + others).filter { (used[it] ?: 0) < cap } + others.filter { (used[it] ?: 0) >= cap }
             var placed = false
             for (k in tryKinds) {
                 val best = bestSpot(k) ?: continue
@@ -572,7 +578,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // 1 · soft shadows on the real floor under each one (fainter as she blends in)
         GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDepthMask(false)
         GLES20.glUseProgram(shadowProg)
-        val su = { n: String -> GLES20.glGetUniformLocation(shadowProg, n) }
+        val su = { n: String -> shLoc.getOrPut(n) { GLES20.glGetUniformLocation(shadowProg, n) } }
         GLES20.glUniformMatrix4fv(su("uVP"), 1, false, vp, 0)
         val sq = GLES20.glGetAttribLocation(shadowProg, "q")
         quad.position(0); GLES20.glVertexAttribPointer(sq, 2, GLES20.GL_FLOAT, false, 0, quad); GLES20.glEnableVertexAttribArray(sq)
@@ -589,7 +595,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         GLES20.glEnable(GLES20.GL_DEPTH_TEST); GLES20.glDepthMask(true); GLES20.glDepthFunc(GLES20.GL_LEQUAL)
         GLES20.glEnable(GLES20.GL_CULL_FACE); GLES20.glCullFace(GLES20.GL_BACK); GLES20.glFrontFace(GLES20.GL_CCW)
         GLES20.glUseProgram(aniProg)
-        val u = { n: String -> GLES20.glGetUniformLocation(aniProg, n) }
+        // the uniforms' places are looked up once, not ten times a frame (founder test 0.9.3: 13-14 fps)
+        val u = { n: String -> aniLoc.getOrPut(n) { GLES20.glGetUniformLocation(aniProg, n) } }
         GLES20.glUniformMatrix4fv(u("uVP"), 1, false, vp, 0)
         GLES20.glUniformMatrix4fv(u("uView"), 1, false, viewM, 0)
         GLES20.glUniform3f(u("uEyePos"), eye.tx(), eye.ty(), eye.tz())

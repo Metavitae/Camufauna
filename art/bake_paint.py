@@ -84,7 +84,7 @@ for nm, (u, v, d, toward, dr) in {
     print(nm, "mirror" if sgn < 0 else "as is", "" if iou is None else "outline match %.2f" % iou)
 
 # atlas: one small cell per triangle, triangles ordered by place on the body so far-away blur mixes neighbours only
-TEX = 2048; C = 10; per = TEX // C; assert per * per >= T
+TEX = 1024; C = 5; per = TEX // C; assert per * per >= T
 c = P.mean(1); q = ((c - c.min(0)) / (np.ptp(c, 0).max() + 1e-9) * 1023).astype(np.int64)
 def spread(v):
     v = (v | (v << 16)) & 0x030000FF; v = (v | (v << 8)) & 0x0300F00F; v = (v | (v << 4)) & 0x030C30C3; return (v | (v << 2)) & 0x09249249

@@ -44,14 +44,13 @@ void main(){
   // soft light from above: real volume without darkening the drawing much
   float lit = clamp(dot(N, normalize(vec3(0.25, 0.9, 0.35))) * 0.5 + 0.5, 0.0, 1.0);
   // the colours it borrows: the room around this point, blurred
-  vec3 bg = vec3(0.0);
-  for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) bg += texture2D(uCam, cu + vec2(float(i), float(j)) * 0.03).rgb;
-  bg /= 9.0;
+  // (founder test 0.9.3: 13-14 fps with 10 animals -> 4 lookups here instead of 9, 2 for the light instead of 5)
+  vec3 bg = (texture2D(uCam, cu + vec2(0.03, 0.03)).rgb + texture2D(uCam, cu + vec2(-0.03, 0.03)).rgb
+           + texture2D(uCam, cu + vec2(0.03, -0.03)).rgb + texture2D(uCam, cu + vec2(-0.03, -0.03)).rgb) * 0.25;
   // its brightness = the camera picture around its middle (same for the whole body, so the drawing stays even), never below 60%:
   // in a dim corner it dims a little like the room, in a lit one it is fully bright (founder test 0.8.2: black silhouettes)
   vec2 cc0 = camUv(uCtr);
-  vec3 around = (texture2D(uCam, cc0 + vec2(0.06, 0.0)).rgb + texture2D(uCam, cc0 - vec2(0.06, 0.0)).rgb
-               + texture2D(uCam, cc0 + vec2(0.0, 0.08)).rgb + texture2D(uCam, cc0 - vec2(0.0, 0.08)).rgb + texture2D(uCam, cc0).rgb) / 5.0;
+  vec3 around = (texture2D(uCam, cc0 + vec2(0.06, 0.04)).rgb + texture2D(uCam, cc0 - vec2(0.06, 0.04)).rgb) * 0.5;
   float roomLum = dot(around, vec3(0.3, 0.59, 0.11));
   float bright = clamp(roomLum / 0.42, 0.6, 1.15);
   vec3 fill = mix(own * (0.78 + 0.32 * lit) * bright * uLight, bg * (0.6 + 0.8 * lum), clamp(uBlend * 1.15, 0.0, 1.0));
