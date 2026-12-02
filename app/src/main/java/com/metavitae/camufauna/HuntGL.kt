@@ -682,9 +682,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // 0.9.12 (founder Dec 2: big ones "not seen until I step on them"; picked route 2): the floor was taken as "big enough by
         // itself", so a 1.6 m tapir could sit half inside a sofa or a wall. Now the floor is checked like tables: the whole body
         // on open floor Google AR measured (it stops at furniture), and every body point at least 12 cm from any wall.
-        val livePlanes = (session?.getAllTrackables(Plane::class.java) ?: emptyList()).filter { it.trackingState == TrackingState.TRACKING && it.subsumedBy == null }
-        val walls = livePlanes.filter { it.type == Plane.Type.VERTICAL }
-        val floors = livePlanes.filter { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
+        val allPlanes = (session?.getAllTrackables(Plane::class.java) ?: emptyList()).filter { it.trackingState == TrackingState.TRACKING && it.subsumedBy == null }
+        val walls = allPlanes.filter { it.type == Plane.Type.VERTICAL }
+        val floors = allPlanes.filter { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
         fun nearWall(x: Float, y: Float, z: Float): Boolean = walls.any { wl ->
             val c = wl.centerPose; val n = c.yAxis
             abs((x - c.tx()) * n[0] + (y - c.ty()) * n[1] + (z - c.tz()) * n[2]) < 0.12f &&
