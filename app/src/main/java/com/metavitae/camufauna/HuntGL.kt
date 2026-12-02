@@ -60,6 +60,8 @@ class Animal(val id: Int, val kind: Kind, @Volatile var anchor: Anchor, @Volatil
     // what the hunter could see of it (founder test 0.9.6: "I walked around these places a couple of times and never saw them")
     var onScreenS = 0f; var nearS = 0f; var closestM = 99f
     var depthLooks = 0; var hidOld = 0; var hidNew = 0
+    /** 0.9.12: how much of it real things cover now (0..1, smoothed); almost all covered = it hides completely (no slivers) */
+    var cover = 0f; var allHidden = false; var hideFade = 0f; var allHiddenS = 0f
 }
 
 /**
@@ -356,6 +358,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
             val t2 = System.nanoTime(); drawAnimals(eye, haveDepth); tDraw += System.nanoTime() - t2
             if (mode == Mode.HUNT && ok && !findingRoom) { if (sightFrame % 6 == 0) sightCheck(eye, haveDepth); sightFrame++ } else lastSightMs = 0L
+            if (ok && !findingRoom) coverCheck(eye, haveDepth) else lastCoverMs = 0L
             if ((mode == Mode.HUNT || mode == Mode.DONE) && ok && !findingRoom) hintCheck()
             pinCheck(eye)
         } catch (e: Exception) {
@@ -384,7 +387,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     // pixel keeps an average over about half a second and how much it jumps. Steady pixels hide with their average;
     // jumpy ones (noise, edges while turning) are marked "unsure" (top bit) and the shader asks twice the gap of them.
     private var dMean = FloatArray(0); private var dDev = FloatArray(0); private var dEnc = ShortArray(0)
-    private var dBuf: ByteBuffer? = null; private var lastDepthTs = 0L
+    private var dBuf: ByteBuffer? = null; private var lastDepthTs = 0L; private var dW = 0; private var dH = 0
     var depthSteadyPct = 0; private set
     private fun uploadDepth(frame: Frame): Boolean {
         return try {
@@ -396,6 +399,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                     val n = c0.remaining(); val c = depthCopy?.takeIf { it.size == n } ?: ByteArray(n).also { depthCopy = it }
                     c0.get(c); depthW = w; depthH = h; depthStride = stride
                 }
+                dW = w; dH = h
                 if (dMean.size != w * h) { dMean = FloatArray(w * h); dDev = FloatArray(w * h) { 300f }; dEnc = ShortArray(w * h)
                     dBuf = ByteBuffer.allocateDirect(w * h * 2).order(ByteOrder.LITTLE_ENDIAN) }
                 if (img.timestamp != lastDepthTs) {   // a new depth picture (it comes slower than the screen)
@@ -431,6 +435,48 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         val unsure = enc and 0x8000 != 0; val realM = (enc and 0x7FFF) / 1000f
         val gap = (0.25f + 0.12f * animalM) * (if (unsure) 2f else 1f)
         return realM > 0.05f && realM < animalM - gap
+    }
+
+    /** the room's depth (encoded, see uploadDepth) at a point on screen (-1..1), or -1 = none */
+    private fun encAt(nx: Float, ny: Float): Int {
+        if (dW == 0 || dEnc.size != dW * dH) return -1
+        val sx = nx * 0.5f + 0.5f; val sy = ny * 0.5f + 0.5f
+        val u = (camUv[0] + (camUv[2] - camUv[0]) * sx) * (1 - sy) + (camUv[4] + (camUv[6] - camUv[4]) * sx) * sy
+        val vv = (camUv[1] + (camUv[3] - camUv[1]) * sx) * (1 - sy) + (camUv[5] + (camUv[7] - camUv[5]) * sx) * sy
+        val px = (u * dW).toInt().coerceIn(0, dW - 1); val py = (vv * dH).toInt().coerceIn(0, dH - 1)
+        return dEnc[py * dW + px].toInt() and 0xFFFF
+    }
+
+    /** 0.9.12 (founder Dec 2: "there's a shimmering that allows me to find them behind things"; picked route 2): an animal
+     *  that real things cover almost completely (over 75 %, measured at 14 points of its body box, smoothed) hides completely,
+     *  shadow too, and comes back below 55 %. Partly covered = the part in view still shows. */
+    private var coverFrame = 0; private var lastCoverMs = 0L
+    private fun coverCheck(eye: com.google.ar.core.Pose, haveDepth: Boolean) {
+        val now = SystemClock.uptimeMillis(); val dt = if (lastCoverMs == 0L) 0f else ((now - lastCoverMs) / 1000f).coerceAtMost(0.2f); lastCoverMs = now
+        val measure = haveDepth && coverFrame++ % 3 == 0
+        for (an in animals) {
+            if (an.found || mode != Mode.HUNT) { an.allHidden = false; an.hideFade = 0f; an.cover = 0f; continue }
+            if (measure) {
+                val m = model(an); var seen = 0; var hid = 0
+                val pts = ArrayList<FloatArray>(14)
+                for (x in floatArrayOf(-0.45f, 0.45f)) for (y in floatArrayOf(0.1f, an.kind.h * 0.9f)) for (z in floatArrayOf(-an.kind.w * 0.4f, an.kind.w * 0.4f)) pts.add(floatArrayOf(x, y, z, 1f))
+                for (x in floatArrayOf(-0.3f, 0f, 0.3f)) for (y in floatArrayOf(an.kind.h * 0.35f, an.kind.h * 0.65f)) pts.add(floatArrayOf(x, y, 0f, 1f))
+                for (q in pts) {
+                    val w = FloatArray(4); Matrix.multiplyMV(w, 0, m, 0, q, 0)
+                    val c = FloatArray(4); Matrix.multiplyMV(c, 0, vp, 0, w, 0)
+                    if (c[3] <= 0.05f) continue
+                    val nx = c[0] / c[3]; val ny = c[1] / c[3]
+                    if (abs(nx) > 1f || abs(ny) > 1f) continue
+                    val enc = encAt(nx, ny); if (enc < 0) continue
+                    seen++
+                    if (hidesNew(enc, dist(w[0] - eye.tx(), w[1] - eye.ty(), w[2] - eye.tz()))) hid++
+                }
+                if (seen >= 4) an.cover += 0.35f * (hid.toFloat() / seen - an.cover)
+                if (!an.allHidden && an.cover > 0.75f) an.allHidden = true else if (an.allHidden && an.cover < 0.55f) an.allHidden = false
+            }
+            an.hideFade = (an.hideFade + (if (an.allHidden) 4f else -4f) * dt).coerceIn(0f, 1f)
+            if (an.allHidden) an.allHiddenS += dt
+        }
     }
 
     /** For each animal not found yet: was it on screen, how near, and did the room's depth hide it (the old rule:
@@ -633,18 +679,35 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         val used = HashMap<Kind, Int>()
         val chosen = ArrayList<Triple<Spot, Kind, Float>>()
         val pool = live.shuffled().toMutableList()
+        // 0.9.12 (founder Dec 2: big ones "not seen until I step on them"; picked route 2): the floor was taken as "big enough by
+        // itself", so a 1.6 m tapir could sit half inside a sofa or a wall. Now the floor is checked like tables: the whole body
+        // on open floor Google AR measured (it stops at furniture), and every body point at least 12 cm from any wall.
+        val livePlanes = (session?.getAllTrackables(Plane::class.java) ?: emptyList()).filter { it.trackingState == TrackingState.TRACKING && it.subsumedBy == null }
+        val walls = livePlanes.filter { it.type == Plane.Type.VERTICAL }
+        val floors = livePlanes.filter { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
+        fun nearWall(x: Float, y: Float, z: Float): Boolean = walls.any { wl ->
+            val c = wl.centerPose; val n = c.yAxis
+            abs((x - c.tx()) * n[0] + (y - c.ty()) * n[1] + (z - c.tz()) * n[2]) < 0.12f &&
+                wl.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(x, y, z))
+        }
         /** a turn (degrees) where the whole body, nose to tail and side to side, stands on this surface, or null = it does not fit
-         *  (founder test 0.8.2: a 2 m tapir on a small table = most of it in the air). The floor is big enough by itself. */
+         *  (founder test 0.8.2: a 2 m tapir on a small table = most of it in the air). */
         fun fits(sp: Spot, k: Kind, len: Float): Float? {
             val start = (Math.random() * 360).toFloat()
-            if (onFloor(sp)) return start
-            val pl = sp.trackable as? Plane ?: return null
-            val hx = len * 0.45f; val hz = len * k.w * 0.45f
+            val y0 = sp.pose.ty()
+            val under: List<Plane> = if (onFloor(sp)) floors.filter { abs(it.centerPose.ty() - y0) < 0.15f }
+                else listOfNotNull(sp.trackable as? Plane)
+            if (under.isEmpty()) return null
+            val hx = len * 0.5f; val hz = len * k.w * 0.5f
+            val pts = ArrayList<Pair<Float, Float>>()
+            for (fx in floatArrayOf(-1f, -0.5f, 0f, 0.5f, 1f)) for (fz in floatArrayOf(-1f, 0f, 1f)) pts.add(fx * hx to fz * hz)
             for (i in 0 until 8) {
                 val yaw = start + i * 45f; val r = Math.toRadians(yaw.toDouble())
                 val c = cos(r).toFloat(); val sn = sin(r).toFloat()
-                val ok = listOf(hx to hz, hx to -hz, -hx to hz, -hx to -hz, 0f to 0f).all { (x, z) ->
-                    pl.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(sp.pose.tx() + x * c + z * sn, sp.pose.ty(), sp.pose.tz() - x * sn + z * c))
+                val ok = pts.all { (x, z) ->
+                    val wx = sp.pose.tx() + x * c + z * sn; val wz = sp.pose.tz() - x * sn + z * c
+                    under.any { pl -> pl.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(wx, pl.centerPose.ty(), wz)) } &&
+                        !nearWall(wx, y0 + 0.1f, wz) && !nearWall(wx, y0 + len * k.h * 0.6f, wz)
                 }
                 if (ok) return yaw
             }
@@ -753,12 +816,18 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         GLES20.glUseProgram(shadowProg)
         val su = { n: String -> shLoc.getOrPut(n) { GLES20.glGetUniformLocation(shadowProg, n) } }
         GLES20.glUniformMatrix4fv(su("uVP"), 1, false, vp, 0)
+        // 0.9.12: a shadow behind real things hides like its animal (it showed through sofas: "I could see through")
+        GLES20.glUniformMatrix4fv(su("uView"), 1, false, viewM, 0)
+        GLES20.glUniform2f(su("uC0"), camUv[0], camUv[1]); GLES20.glUniform2f(su("uC1"), camUv[2], camUv[3])
+        GLES20.glUniform2f(su("uC2"), camUv[4], camUv[5]); GLES20.glUniform2f(su("uC3"), camUv[6], camUv[7])
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE3); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthTex); GLES20.glUniform1i(su("uDepth"), 3)
         val sq = GLES20.glGetAttribLocation(shadowProg, "q")
         quad.position(0); GLES20.glVertexAttribPointer(sq, 2, GLES20.GL_FLOAT, false, 0, quad); GLES20.glEnableVertexAttribArray(sq)
         for (an in live) {
             GLES20.glUniformMatrix4fv(su("uModel"), 1, false, model(an), 0)
             GLES20.glUniform1f(su("uShW"), an.kind.w / 2 * 1.1f)
-            GLES20.glUniform1f(su("uDark"), 0.42f * (1f - (if (an.found) 0f else an.blend) * 0.7f))
+            GLES20.glUniform1f(su("uDark"), 0.42f * (1f - (if (an.found) 0f else an.blend) * 0.7f) * (1f - an.hideFade))
+            GLES20.glUniform1f(su("uDepthOn"), if (haveDepth && mode != Mode.DONE && !an.found) 1f else 0f)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }
         GLES20.glDisableVertexAttribArray(sq)
@@ -814,6 +883,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             // founder test 0.9.5: "why do figures disappear when already found?" -> they were still hidden behind whatever Google
             // AR's depth put in front of them (noisy past ~2 m). Once found, an animal always shows.
             GLES20.glUniform1f(u("uDepthOn"), if (depthOn && !an.found) 1f else 0f)
+            GLES20.glUniform1f(u("uVisMul"), 1f - an.hideFade)
             // the reveal: the ones nobody found pulse with a thick orange line and a glow; the found ones step back a little
             val pulse = 0.5f + 0.5f * kotlin.math.sin(SystemClock.uptimeMillis() / 1000f * 5f)
             val missedNow = mode == Mode.DONE && an.missed
@@ -908,8 +978,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                     dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz()), if (on) "on screen" else "off screen"))
                 // what the hunter could have seen of it before it was found or the time ran out
                 val pct = { n: Int -> if (an.depthLooks == 0) "no depth" else "${n * 100 / an.depthLooks}%" }
-                Diary.note("sight #${an.id} ${an.kind.label} (${if (an.missed) "MISSED" else "found"}): on screen %.1f s, %.1f s of it within 4 m, closest %.1f m · depth hid it %s (old rule), %s (0.9.10 rule)".format(
-                    an.onScreenS, an.nearS, if (an.closestM > 90f) -1f else an.closestM, pct(an.hidOld), pct(an.hidNew)))
+                Diary.note("sight #${an.id} ${an.kind.label} (${if (an.missed) "MISSED" else "found"}): on screen %.1f s, %.1f s of it within 4 m, closest %.1f m · depth hid it %s (old rule), %s (0.9.10 rule) · hidden whole %.1f s".format(
+                    an.onScreenS, an.nearS, if (an.closestM > 90f) -1f else an.closestM, pct(an.hidOld), pct(an.hidNew), an.allHiddenS))
             }
         }
         lastModeSeen = mode

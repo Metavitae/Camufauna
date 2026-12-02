@@ -3,6 +3,7 @@ precision mediump float;
 varying vec2 vUv; varying vec3 vP; varying vec3 vNm; varying vec4 vClip; varying float vDepth; varying vec3 vN; varying vec3 vToEye;
 uniform sampler2D uCol; uniform samplerExternalOES uCam; uniform sampler2D uDepth;
 uniform vec2 uC0; uniform vec2 uC1; uniform vec2 uC2; uniform vec2 uC3;
+uniform float uVisMul;  // 0.9.12: 0 = real things cover it almost completely, so it hides whole (no shimmering slivers)
 uniform float uBlend; uniform float uDepthOn; uniform float uShine; uniform float uAlpha; uniform float uOutline;
 uniform float uGlow;  // the reveal: a pulsing warm glow on the ones nobody found
 uniform vec3 uInk;    // the outline's colour (dark ink; orange on the ones nobody found)
@@ -31,6 +32,7 @@ void main(){
     float gap = (0.25 + 0.12 * vDepth) * (1.0 + unsure);
     if (realM > 0.05) vis = clamp((realM - vDepth + gap) / 0.15, 0.0, 1.0);
   }
+  vis *= uVisMul;
   // 1 · the ink outline: one clean, even line around the body (it always stays, even at "lines only")
   if (uOutline > 0.0) {
     if (vis < 0.02) discard;
