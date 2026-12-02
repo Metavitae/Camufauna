@@ -288,7 +288,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         if (now - spT0 >= 10_000) {
             // where the time goes (founder test 0.9.4: still 13 fps after smaller paints): Google AR's update, room reading, drawing
             val f = spFrames.coerceAtLeast(1)
-            Diary.note("SPEED ${animals.size} animals · %.0f fps · slowest frame $spWorst ms · per frame: AR %.1f ms, reading the room %.1f ms, drawing %.1f ms".format(
+            Diary.note("SPEED ${animals.size} animals · %.0f fps · slowest frame $spWorst ms · per frame: AR %.1f ms, reading the room %.1f ms, drawing %.1f ms · depth steady $depthSteadyPct%%".format(
                 spFrames * 1000f / (now - spT0), tAr / 1e6f / f, tRead / 1e6f / f, tDraw / 1e6f / f))
             spT0 = now; spFrames = 0; spWorst = 0L; tAr = 0L; tRead = 0L; tDraw = 0L
         }
@@ -365,25 +365,61 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     // a copy of the room's depth now and then, so the diary can say whether it hid an animal (0.9.7 measuring)
     private var depthCopy: ByteArray? = null; private var depthW = 0; private var depthH = 0; private var depthStride = 0
     private var sightFrame = 0; private var lastSightMs = 0L
+    // 0.9.10 (founder Dec 2: "I could see through the furniture"; picked routes 1+2): a STEADIER room depth. Each depth
+    // pixel keeps an average over about half a second and how much it jumps. Steady pixels hide with their average;
+    // jumpy ones (noise, edges while turning) are marked "unsure" (top bit) and the shader asks twice the gap of them.
+    private var dMean = FloatArray(0); private var dDev = FloatArray(0); private var dEnc = ShortArray(0)
+    private var dBuf: ByteBuffer? = null; private var lastDepthTs = 0L
+    var depthSteadyPct = 0; private set
     private fun uploadDepth(frame: Frame): Boolean {
         return try {
             frame.acquireDepthImage16Bits().use { img ->
-                val p = img.planes[0]
+                val p = img.planes[0]; val w = img.width; val h = img.height; val stride = p.rowStride
+                val b = p.buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
                 if (mode == Mode.HUNT && sightFrame % 6 == 0) {
-                    val b = p.buffer.duplicate(); b.position(0)
-                    val n = b.remaining(); val c = depthCopy?.takeIf { it.size == n } ?: ByteArray(n).also { depthCopy = it }
-                    b.get(c); depthW = img.width; depthH = img.height; depthStride = p.rowStride
+                    val c0 = b.duplicate(); c0.position(0)
+                    val n = c0.remaining(); val c = depthCopy?.takeIf { it.size == n } ?: ByteArray(n).also { depthCopy = it }
+                    c0.get(c); depthW = w; depthH = h; depthStride = stride
+                }
+                if (dMean.size != w * h) { dMean = FloatArray(w * h); dDev = FloatArray(w * h) { 300f }; dEnc = ShortArray(w * h)
+                    dBuf = ByteBuffer.allocateDirect(w * h * 2).order(ByteOrder.LITTLE_ENDIAN) }
+                if (img.timestamp != lastDepthTs) {   // a new depth picture (it comes slower than the screen)
+                    lastDepthTs = img.timestamp; var steady = 0
+                    for (y in 0 until h) for (x in 0 until w) {
+                        val i = y * w + x
+                        val r = (b.getShort(y * stride + x * 2).toInt() and 0xFFFF).toFloat()
+                        var m = dMean[i]; var dv = dDev[i]
+                        if (r <= 0f) { dv += 0.12f * (1000f - dv) }                         // no reading: grow unsure
+                        else if (m <= 0f || abs(r - m) > 600f) { m = r; dv = 300f }         // new or jumped (a hand, a person)
+                        else { val df = abs(r - m); m += 0.12f * (r - m); dv += 0.12f * (df - dv) }
+                        dMean[i] = m; dDev[i] = dv
+                        val sure = m > 0f && dv < 40f + 0.04f * m
+                        if (sure) steady++
+                        val mm = if (sure) m else if (r > 0f) r else 0f
+                        dEnc[i] = (min(mm, 32767f).toInt() or (if (sure || mm == 0f) 0 else 0x8000)).toShort()
+                    }
+                    depthSteadyPct = steady * 100 / (w * h)
+                    val ob = dBuf!!; ob.clear(); ob.asShortBuffer().put(dEnc); ob.position(0)
                 }
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthTex)
-                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE_ALPHA, img.width, img.height, 0,
-                    GLES20.GL_LUMINANCE_ALPHA, GLES20.GL_UNSIGNED_BYTE, p.buffer)
+                GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 2)
+                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE_ALPHA, w, h, 0,
+                    GLES20.GL_LUMINANCE_ALPHA, GLES20.GL_UNSIGNED_BYTE, dBuf)
             }
             true
         } catch (e: Exception) { false }   // no depth yet (first second, or too dark)
     }
 
+    /** the 0.9.10 rule, the same as animal.frag: hide where something real is in front by a gap that grows with distance
+     *  (25 cm + 12 % of the animal's distance), twice that where the depth is unsure */
+    private fun hidesNew(enc: Int, animalM: Float): Boolean {
+        val unsure = enc and 0x8000 != 0; val realM = (enc and 0x7FFF) / 1000f
+        val gap = (0.25f + 0.12f * animalM) * (if (unsure) 2f else 1f)
+        return realM > 0.05f && realM < animalM - gap
+    }
+
     /** For each animal not found yet: was it on screen, how near, and did the room's depth hide it (the old rule:
-     *  anything 25 cm in front at any distance; the 0.9.7 rule: only things within 1.5 m of the phone). */
+     *  anything 25 cm in front at any distance, raw depth; the 0.9.10 rule: steadier depth, gap grows with distance). */
     private fun sightCheck(eye: com.google.ar.core.Pose, haveDepth: Boolean) {
         val now = SystemClock.uptimeMillis(); val dt = if (lastSightMs == 0L) 0f else ((now - lastSightMs) / 1000f).coerceAtMost(0.5f); lastSightMs = now
         val d = depthCopy
@@ -414,7 +450,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 if (i + 1 >= d.size) continue
                 val realM = ((d[i].toInt() and 255) or ((d[i + 1].toInt() and 255) shl 8)) / 1000f
                 an.depthLooks++
-                if (realM > 0.05f && realM < dist - 0.25f) { an.hidOld++; if (realM < 1.5f) an.hidNew++ }
+                if (realM > 0.05f && realM < dist - 0.25f) an.hidOld++
+                val di = py * depthW + px
+                if (di < dEnc.size && hidesNew(dEnc[di].toInt() and 0xFFFF, dist)) an.hidNew++
             }
         }
     }
@@ -837,7 +875,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                     dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz()), if (on) "on screen" else "off screen"))
                 // what the hunter could have seen of it before it was found or the time ran out
                 val pct = { n: Int -> if (an.depthLooks == 0) "no depth" else "${n * 100 / an.depthLooks}%" }
-                Diary.note("sight #${an.id} ${an.kind.label} (${if (an.missed) "MISSED" else "found"}): on screen %.1f s, %.1f s of it within 4 m, closest %.1f m · depth hid it %s (old rule), %s (0.9.7 rule)".format(
+                Diary.note("sight #${an.id} ${an.kind.label} (${if (an.missed) "MISSED" else "found"}): on screen %.1f s, %.1f s of it within 4 m, closest %.1f m · depth hid it %s (old rule), %s (0.9.10 rule)".format(
                     an.onScreenS, an.nearS, if (an.closestM > 90f) -1f else an.closestM, pct(an.hidOld), pct(an.hidNew)))
             }
         }

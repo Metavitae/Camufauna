@@ -19,13 +19,17 @@ void main(){
   // hidden behind real things: Google AR's depth of the room at this point
   float vis = 1.0;
   if (uDepthOn > 0.5) {
-    vec2 depthRA = texture2D(uDepth, cu).ra;
-    float realM = dot(depthRA, vec2(255.0, 65280.0)) / 1000.0;
-    // founder test b7: "like a phantom, half of it then the whole thing": the room's depth gets noisy past ~2 m and switched
-    // parts of the animal off. Now it hides only where something real is clearly in front (more than ~25 cm), with a soft edge.
-    // founder test 0.9.6: walked past a 1.3 m caiman twice and never saw it: the floor's noisy depth hid floor animals.
-    // Now only something clearly in front AND within 1.5 m of the phone hides an animal (up close the depth is right).
-    if (realM > 0.05 && realM < 1.5) vis = clamp((realM - vDepth + 0.25) / 0.15, 0.0, 1.0);
+    highp vec2 depthRA = texture2D(uDepth, cu).ra;
+    highp float mm = floor(dot(depthRA, vec2(255.0, 65280.0)) + 0.5);
+    // founder test b7: "like a phantom, half of it then the whole thing" (noisy depth past ~2 m); 0.9.6: the floor's noise
+    // hid floor animals; 0.9.7 then hid only within 1.5 m, and founder Dec 2: "I could see through the furniture".
+    // 0.9.10 (routes 1+2): the depth comes in steadier (averaged ~0.5 s, see HuntGL.uploadDepth); something real hides the
+    // animal at ANY distance when it is in front by a gap that grows with distance (25 cm + 12 %: about 60 cm at 3 m),
+    // twice that gap where the depth is unsure (the top bit).
+    highp float unsure = step(32767.5, mm);
+    highp float realM = (mm - unsure * 32768.0) / 1000.0;
+    float gap = (0.25 + 0.12 * vDepth) * (1.0 + unsure);
+    if (realM > 0.05) vis = clamp((realM - vDepth + gap) / 0.15, 0.0, 1.0);
   }
   // 1 · the ink outline: one clean, even line around the body (it always stays, even at "lines only")
   if (uOutline > 0.0) {
