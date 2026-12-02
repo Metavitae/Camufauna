@@ -110,8 +110,10 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         ui.postDelayed({ g.shaderError?.let { message(say("Drawing error: tell CC", "Error de dibujo: avisa a CC"), it.take(120)) } }, 2500)
     }
 
-    override fun onResume() { super.onResume(); gl?.let { if (hasCam() && !it.resume()) message(say("Google AR could not start", "Google AR no pudo iniciar"), it.failed ?: "") } }
-    override fun onPause() { super.onPause(); gl?.pause() }
+    // 0.9.11: the round's clock stands still while the player is away from the app and while the room is being found
+    private var away = false; private var lastClockAt = 0L
+    override fun onResume() { super.onResume(); away = false; gl?.let { if (hasCam() && !it.resume()) message(say("Google AR could not start", "Google AR no pudo iniciar"), it.failed ?: "") } }
+    override fun onPause() { super.onPause(); if (gl?.mode == HuntGL.Mode.HUNT) { away = true; Diary.note("left the app during the hunt · clock stopped") }; gl?.pause() }
     override fun onDestroy() { super.onDestroy(); gl?.close(); tone?.release() }
 
     // ------------------------------------------------------------------ phases
@@ -275,6 +277,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         huntEndsAt = g.huntStartedAt + huntMinutes * 60_000L; g.huntEndsAt = huntEndsAt
         beep(ToneGenerator.TONE_PROP_ACK)
         Diary.note("hunt started · $huntMinutes min · ${g.animals.size} hidden")
+        lastClockAt = g.huntStartedAt
         bar.removeAllViews()
         bar.addView(btn(say("Give up", "Rendirse"), quiet = true) { endHunt(say("Given up", "Se rindió")) }, wide(0, 0))
         clock()
@@ -283,7 +286,15 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private fun clock() {
         val g = gl ?: return
         if (g.mode != HuntGL.Mode.HUNT) return
-        val left = ((huntEndsAt - SystemClock.uptimeMillis()) / 1000).coerceAtLeast(0)
+        val now = SystemClock.uptimeMillis(); val dt = now - lastClockAt; lastClockAt = now
+        if (away || g.findingRoom) {   // stopped: push the end (and the start, so find times leave the gap out) forward
+            huntEndsAt += dt; g.huntEndsAt = huntEndsAt; g.huntStartedAt += dt
+            if (!away && !roomAskShown) message(say("Finding the room · clock stopped", "Buscando el cuarto · reloj detenido"),
+                say("Point the phone at where you were playing", "Apunta el teléfono a donde estabas jugando"),
+                say("Move slowly · the animals come back when it knows the room", "Muévete despacio · los animales vuelven cuando reconozca el cuarto"))
+            ui.postDelayed({ clock() }, 250); return
+        }
+        val left = ((huntEndsAt - now) / 1000).coerceAtLeast(0)
         val n = g.animals.count { it.found }
         message(say("Step 3 of 3 · find them", "Paso 3 de 3 · encuéntralos"),
             say("Found $n of ${g.animals.size}", "Encontrados $n de ${g.animals.size}") + String.format(Locale.US, "  ·  %d:%02d", left / 60, left % 60),
@@ -354,6 +365,28 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         bar.removeAllViews()
         countdown()
     }.let { }
+    private var roomAskShown = false
+    override fun roomBack(ok: Boolean, back: Int, of: Int) = ui.post {
+        val g = gl ?: return@post
+        if (g.mode != HuntGL.Mode.HUNT) return@post
+        if (ok) { roomAskShown = false; beep(ToneGenerator.TONE_PROP_ACK); giveUpBar(); return@post }
+        roomAskShown = true
+        message(say("Room not found yet", "Aún no reconoce el cuarto"),
+            say("$back of $of animals are back · the clock is still stopped", "$back de $of animales volvieron · el reloj sigue detenido"),
+            say("Go back to where you were playing, or hide them again", "Vuelve a donde estabas jugando, o escóndelos de nuevo"))
+        bar.removeAllViews()
+        bar.addView(btn(say("Keep looking", "Seguir buscando"), primary = true) { roomAskShown = false; g.keepLooking(); giveUpBar() }, wide(0, 0))
+        bar.addView(btn(say("Hide them again", "Esconderlos de nuevo"), quiet = true) {
+            roomAskShown = false; Diary.note("room: hide them again (round dropped, new scan)")
+            g.stopFinding(); g.mode = HuntGL.Mode.DONE; hint(null); g.clearAll()
+            if (solo) g.forgetRoom()
+            hidePhase()
+        }, wide(8, 0))
+    }.let { }
+    private fun giveUpBar() {
+        bar.removeAllViews()
+        bar.addView(btn(say("Give up", "Rendirse"), quiet = true) { endHunt(say("Given up", "Se rindió")) }, wide(0, 0))
+    }
     override fun hint(angle: Float?) = ui.post {
         if (angle == null) { hint.visibility = View.GONE; return@post }
         // a glowing dot at the screen edge, in the animal's direction (view y is up, screen y is down)

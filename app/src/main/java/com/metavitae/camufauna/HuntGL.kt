@@ -83,6 +83,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         fun corner(done: Int)
         /** solo: the app hid this many (0 = it could not) */
         fun autoHidden(count: Int, why: String)
+        /** after leaving the app mid-hunt: the room was found again (ok) or not yet after 20 s (back of all pins came back) */
+        fun roomBack(ok: Boolean, back: Int, of: Int)
     }
 
     /** SCAN = solo: the player looks around the room, the app collects spots and hides the animals itself */
@@ -201,10 +203,23 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             geoSet = false
         }
         try { session?.resume() } catch (e: Exception) { failed = e.javaClass.simpleName; Diary.note("Google AR failed to resume: $failed"); return false }
+        if (leftHunt) {
+            leftHunt = false
+            if (mode == Mode.HUNT) { findingSince = 0L; roomAsked = false; animals.forEach { it.pausedSince = 0L }; findingRoom = true
+                Diary.note("came back to the hunt: finding the room again · clock stopped") }
+        }
         view.onResume()
         return true
     }
-    fun pause() { view.onPause(); session?.pause() }
+    // 0.9.11 (founder Dec 2: "had to leave the game and when I returned the animals were all moved"; picked route 2):
+    // after leaving, Google AR starts a new map with new numbers, so the old "last spot" re-pin put every animal in the wrong
+    // place. Now, back from a hunt, the app waits for Google AR to find the old pins again (the clock stops meanwhile) and
+    // the animals stay out of sight until their pins are back; after 20 s it asks: keep looking, or hide them again.
+    @Volatile var findingRoom = false; private set
+    private var findingSince = 0L; private var roomAsked = false; @Volatile private var leftHunt = false
+    fun keepLooking() { findingSince = 0L; roomAsked = false; Diary.note("room: keep looking") }
+    fun stopFinding() { findingRoom = false }
+    fun pause() { if (mode == Mode.HUNT) leftHunt = true; view.onPause(); session?.pause() }
     fun close() { session?.close(); session = null }
 
     // ------------------------------------------------------------------ GL setup
@@ -340,8 +355,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             if (ask > 0) { autoHideAsk = 0; pickSpots(ask, eye) }
 
             val t2 = System.nanoTime(); drawAnimals(eye, haveDepth); tDraw += System.nanoTime() - t2
-            if (mode == Mode.HUNT && ok) { if (sightFrame % 6 == 0) sightCheck(eye, haveDepth); sightFrame++ } else lastSightMs = 0L
-            if ((mode == Mode.HUNT || mode == Mode.DONE) && ok) hintCheck()
+            if (mode == Mode.HUNT && ok && !findingRoom) { if (sightFrame % 6 == 0) sightCheck(eye, haveDepth); sightFrame++ } else lastSightMs = 0L
+            if ((mode == Mode.HUNT || mode == Mode.DONE) && ok && !findingRoom) hintCheck()
             pinCheck(eye)
         } catch (e: Exception) {
             Diary.note("frame error: ${e.javaClass.simpleName} ${e.message}")
@@ -479,6 +494,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 ui.placed(animals.size, true, kind(hit))
             }
             Mode.HUNT -> {
+                if (findingRoom) return
                 val hitAn = animals.filter { !it.found && it.anchor.trackingState != TrackingState.STOPPED }
                     .firstOrNull { tapInside(it, x, y, eye) }
                 if (hitAn != null) {
@@ -727,7 +743,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         if (mode == Mode.COVER || mode == Mode.SCAN) return
         // founder test 0.5.0 b6: 22 s in, Google AR put every pin "on hold" (PAUSED) while the camera still tracked, and paused
         // pins were not drawn: 1 of 4 found. A paused pin keeps its last known spot, so the animal stays there and visible.
-        val live = animals.filter { it.anchor.trackingState != TrackingState.STOPPED }
+        val live = animals.filter { it.anchor.trackingState != TrackingState.STOPPED &&
+            (!findingRoom || it.anchor.trackingState == TrackingState.TRACKING) }   // back from leaving: only pins found again
         if (live.isEmpty()) return
         GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
@@ -840,6 +857,22 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     private var lastPinNote = 0L; private var lastModeSeen = Mode.HIDE
     private fun pinCheck(eye: com.google.ar.core.Pose) {
         val now = SystemClock.uptimeMillis()
+        if (findingRoom) {
+            if (mode != Mode.HUNT) { findingRoom = false; return }
+            if (findingSince == 0L) findingSince = now
+            val wait = animals.filter { !it.found }
+            val back = wait.count { it.anchor.trackingState == TrackingState.TRACKING }
+            if (lastTrackOk && back == wait.size) {
+                findingRoom = false
+                Diary.note("room found again after %.1f s: all %d pins back where they were".format((now - findingSince) / 1000f, wait.size))
+                ui.roomBack(true, back, wait.size)
+            } else if (!roomAsked && now - findingSince > 20_000) {
+                roomAsked = true
+                Diary.note("room not found after 20 s: $back of ${wait.size} pins back · asking: keep looking or hide again")
+                ui.roomBack(false, back, wait.size)
+            }
+            return   // never re-pin from old-map numbers while the room is being found
+        }
         // founder test b7: after a one-second tracking slip, two pins stayed on hold for the rest of the round and those animals
         // vanished. A pin on hold for 2 s while the camera tracks again is replaced by a fresh pin at its last known spot.
         if (lastTrackOk) for (an in animals) {
