@@ -111,7 +111,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             Kind("trasto", "Trasto", 0.3f, 0f, 2.5f),
             // Nov 29, from Leonardo three-view sheets + Hunyuan3D-2mv: the ones that fly or climb never go on the floor
             Kind("lupa", "Lupa", 0.31f, 0.4f, 2.5f),     // spectacled owl, about 45 cm tall
-            Kind("rizo", "Rizo", 0.45f, 0.4f, 2.5f),     // emerald tree boa, coiled about 45 cm across
+            Kind("rizo", "Rizo", 0.45f, 0.4f, 2.5f),     // emerald tree boa, coiled about 45 cm across (Hunyuan 2.1 painted body Dec 20: one face from every side)
             Kind("vitral", "Vitral", 0.3f, 0.4f, 2.5f),  // veiled chameleon, 30 cm with its tail rolled
             // Nov 29 evening, new Leonardo sheets (founder: "we still have Leonardo for the missing"), painted by art/bake_paint.py
             Kind("caiman", "Caimán", 1.6f, 0f, 0.1f),     // yacare caiman lying flat: the floor only

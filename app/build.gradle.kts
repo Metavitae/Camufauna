@@ -11,8 +11,8 @@ android {
         applicationId = "com.metavitae.camufauna"
         minSdk = 29
         targetSdk = 34
-        versionCode = 25
-        versionName = "0.9.12"
+        versionCode = 26
+        versionName = "0.9.13"
     }
     // Test-only key (not a release key) kept in the repo so every CI build installs over the last one.
     signingConfigs {
