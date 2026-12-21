@@ -662,6 +662,12 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         val floorY = all.map { it.pose.ty() }.sorted()[all.size / 10]
         val up = { sp: Spot -> sp.pose.ty() - floorY }
         val onFloor = { sp: Spot -> up(sp) < 0.15f }
+        // 0.9.14 (founder Dec 20: climbers bunch at table height ~0.7 m): how high the places this room gave are
+        live.groupBy { sp -> when { onFloor(sp) -> 0; up(sp) < 0.6f -> 1; up(sp) < 0.9f -> 2; up(sp) < 1.3f -> 3; else -> 4 } }.let { g ->
+            Diary.note("place heights: floor ${g[0]?.size ?: 0} · under 0.6 m ${g[1]?.size ?: 0} · 0.6-0.9 m ${g[2]?.size ?: 0} · 0.9-1.3 m ${g[3]?.size ?: 0} · above 1.3 m ${g[4]?.size ?: 0}")
+        }
+        /** the surface a place sits on (followed to the plane that swallowed it) */
+        fun surface(sp: Spot): Any { var pl = sp.trackable as? Plane; while (pl?.subsumedBy != null) pl = pl.subsumedBy; return pl ?: sp }
         // the cast for this round: a mix, every kind at least once when there is room for it
         // founder Nov 29: "hide always as many different animals before repeating them" -> the whole cast once (shuffled), then again;
         // the ones that need a raised place go first (they have the fewest places), then the floor ones
@@ -729,9 +735,17 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 val hard = sp.hardness; val fitLevel = if (hard == null) 0.5f else 1f - abs(hard - blend)
                 val start = atStart(sp)
                 val startFull = strictStart && start && chosen.count { atStart(it.first) } >= startCap
-                val score = near * (0.7f + 0.6f * Math.random().toFloat()) + (if (needRaised && !onFloor(sp)) 1.5f else 0f) + 1.2f * fitLevel - (if (start) 1.5f else 0f)
-                sp to (if (tooNear || startFull) -1f else score)
-            }.filter { it.second >= 0f }.sortedByDescending { it.second }.firstNotNullOfOrNull { (sp, _) -> fits(sp, k, len)?.let { sp to it } }
+                // 0.9.14 spread the climbers (founder Dec 20 picked it): raised ones at heights not used yet, at most two to a surface,
+                // and the climbers and fliers lean to the higher places (shelves, counters, tops of furniture)
+                val spread = if (onFloor(sp)) 0f else {
+                    val sameHeight = chosen.count { (c, _, _) -> !onFloor(c) && abs(up(c) - up(sp)) < 0.15f }
+                    val sameSurface = chosen.count { (c, _, _) -> surface(c) === surface(sp) }
+                    val high = if (k.lowM >= 0.3f) 1.2f * ((up(sp) - 0.8f) / 1f).coerceIn(0f, 1f) else 0f
+                    high - 0.7f * sameHeight - (if (sameSurface >= 2) 2.5f * (sameSurface - 1) else 0f)
+                }
+                val score = near * (0.7f + 0.6f * Math.random().toFloat()) + (if (needRaised && !onFloor(sp)) 1.5f else 0f) + 1.2f * fitLevel - (if (start) 1.5f else 0f) + spread
+                sp to (if (tooNear || startFull) -1e9f else score)   // penalties may go below 0: only -1e9 = ruled out
+            }.filter { it.second > -1e8f }.sortedByDescending { it.second }.firstNotNullOfOrNull { (sp, _) -> fits(sp, k, len)?.let { sp to it } }
         }
         for (want in cast) {
             if (pool.isEmpty()) break
