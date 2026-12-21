@@ -667,7 +667,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             Diary.note("place heights: floor ${g[0]?.size ?: 0} · under 0.6 m ${g[1]?.size ?: 0} · 0.6-0.9 m ${g[2]?.size ?: 0} · 0.9-1.3 m ${g[3]?.size ?: 0} · above 1.3 m ${g[4]?.size ?: 0}")
         }
         /** the surface a place sits on (followed to the plane that swallowed it) */
-        fun surface(sp: Spot): Any { var pl = sp.trackable as? Plane; while (pl?.subsumedBy != null) pl = pl.subsumedBy; return pl ?: sp }
+        fun surface(sp: Spot): Any { var pl: Plane? = sp.trackable as? Plane; while (true) { val up = pl?.subsumedBy ?: break; pl = up }; return pl ?: sp }
         // the cast for this round: a mix, every kind at least once when there is room for it
         // founder Nov 29: "hide always as many different animals before repeating them" -> the whole cast once (shuffled), then again;
         // the ones that need a raised place go first (they have the fewest places), then the floor ones
