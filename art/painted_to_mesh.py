@@ -30,6 +30,14 @@ if "cut" in opt:   # Hunyuan sometimes paints a thin floor slab under the feet: 
     remap = np.full(len(v), -1); remap[keep] = np.arange(len(keep)); f = remap[f[~low]]; v = v[keep]; uv = uv[keep]; k = v
     v -= [(k[:, 0].max() + k[:, 0].min()) / 2, k[:, 1].min(), (k[:, 2].max() + k[:, 2].min()) / 2]
     v /= k[:, 0].max() - k[:, 0].min(); print(f"floor slab cut ({low.sum()} faces)")
+if "slab" in opt:  # a painted floor shadow left between the feet: drop the GREY faces lying wholly below slab (share of length); coloured feet stay
+    ta = np.asarray(tex).astype(float); q = uv[f].mean(1); r = ta[((1 - q[:, 1]).clip(0, 1) * (ta.shape[0] - 1)).astype(int), (q[:, 0].clip(0, 1) * (ta.shape[1] - 1)).astype(int)]
+    low = (v[f][:, :, 1] < float(opt["slab"])).all(1) & ((r.max(1) - r.min(1)) / (r.max(1) + 1) < 0.3); f = f[~low]
+    w0 = trimesh.Trimesh(v, f, process=False); w0.merge_vertices(merge_tex=True, merge_norm=True)   # then the loose crumbs it leaves
+    lab = trimesh.graph.connected_component_labels(w0.face_adjacency, node_count=len(w0.faces)); big = np.bincount(lab)[lab] > 60
+    f = f[big]; print(f"grey floor patch cut ({low.sum()} faces, {(~big).sum()} crumbs)")
+    keep = np.unique(f); remap = np.full(len(v), -1); remap[keep] = np.arange(len(keep)); f = remap[f]; v = v[keep]; uv = uv[keep]
+    v -= [(v[:, 0].max() + v[:, 0].min()) / 2, v[:, 1].min(), (v[:, 2].max() + v[:, 2].min()) / 2]; v /= v[:, 0].max() - v[:, 0].min()
 # smooth normals from the welded shape (UV seams split vertices; the light must not show the seams)
 w = trimesh.Trimesh(v, f, process=False); w.merge_vertices(merge_tex=True, merge_norm=True)
 key = {tuple(np.round(p, 6)): i for i, p in enumerate(w.vertices)}
