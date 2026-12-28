@@ -116,7 +116,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             // Nov 29 evening, new Leonardo sheets (founder: "we still have Leonardo for the missing"), painted by art/bake_paint.py
             Kind("caiman", "Caimán", 1.6f, 0f, 0.1f),     // yacare caiman lying flat: the floor only
             Kind("lento", "Lento", 0.39f, 0.6f, 2.5f),    // three-toed sloth sitting, about 50 cm tall (Hunyuan 2.1 painted body Dec 2: height = 1.27 x depth): up high, never the floor
-            Kind("azulita", "Azulita", 0.08f, 0.3f, 2.5f)) // blue morpho resting, wings closed: tiny, never the floor
+            Kind("azulita", "Azulita", 0.095f, 0.3f, 2.5f)) // blue morpho resting, wings half open, about 11 cm tall as before: tiny, never the floor (Hunyuan 2.1 painted body Dec 27)
         const val MAX_ANIMALS = 10   // founder Nov 28: "Why do we need to use only 5 animals?" -> up to 10, lighter bodies
     }
 
