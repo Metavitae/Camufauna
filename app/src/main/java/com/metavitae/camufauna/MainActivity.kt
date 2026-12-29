@@ -190,7 +190,10 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         val k = HuntGL.KINDS[g.hideKind]
         message(say("Step 1 of 3 · hide", "Paso 1 de 3 · esconder"), say("Tap a real spot to hide ${k.label}", "Toca un lugar real para esconder a ${k.label}"),
             say("Move the phone slowly first · up to ${HuntGL.MAX_ANIMALS} animals", "Primero mueve el teléfono despacio · hasta ${HuntGL.MAX_ANIMALS} animales"))
-        bar.addView(row(*HuntGL.KINDS.mapIndexed { i, kk -> chip(kk.label, i == g.hideKind) { g.hideKind = i; prefs.edit().putInt("hideKind", i).apply(); hidePhase() } }.toTypedArray()))
+        // the whole cast slides sideways (more animals than fit across the screen), opened at the picked one
+        val names = row(*HuntGL.KINDS.mapIndexed { i, kk -> chip(kk.label, i == g.hideKind) { g.hideKind = i; prefs.edit().putInt("hideKind", i).apply(); hidePhase() } }.toTypedArray())
+        bar.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(names)
+            post { names.getChildAt(g.hideKind)?.let { scrollTo(it.left - (width - it.width) / 2, 0) } } }, LinearLayout.LayoutParams(-2, -2))
         bar.addView(btn(say("Done hiding", "Listo, ya escondí"), primary = true) {
             if (g.animals.isEmpty()) { sub.text = say("Hide at least one first", "Esconde al menos uno primero"); return@btn }
             coverPhase()
