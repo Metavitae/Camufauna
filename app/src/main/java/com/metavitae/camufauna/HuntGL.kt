@@ -1,6 +1,7 @@
 package com.metavitae.camufauna
 
 import android.app.Activity
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
@@ -9,6 +10,8 @@ import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.os.SystemClock
 import com.google.ar.core.Anchor
+import com.google.ar.core.AugmentedImage
+import com.google.ar.core.AugmentedImageDatabase
 import com.google.ar.core.Config
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.DepthPoint
@@ -19,6 +22,7 @@ import com.google.ar.core.Plane
 import com.google.ar.core.Point
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -51,12 +55,14 @@ class Kind(val name: String, val label: String, val realM: Float, val lowM: Floa
 }
 
 /** A hidden animal: a 3D body pinned to the room at its feet, turned to [yawDeg] (it stays put: walk around it). widthM = its length in metres. */
-class Animal(val id: Int, val kind: Kind, @Volatile var anchor: Anchor, @Volatile var widthM: Float, val blend: Float, val period: Float, val phase: Float, val yawDeg: Float) {
+class Animal(val id: Int, val kind: Kind, @Volatile var anchor: Anchor, @Volatile var widthM: Float, val blend: Float, val period: Float, val phase: Float, var yawDeg: Float) {
     @Volatile var found = false
     /** the round ended and nobody found it: the reveal makes it stand out (founder test 0.9.5) */
     @Volatile var missed = false
     /** when its pin went on hold (0 = tracking) */
     var pausedSince = 0L; var waitLong = false
+    /** 0.9.18: where it stands in the room's own numbers (from the two marks), and whether it was checked against the surface under it */
+    var inRoom: FloatArray? = null; var settled = true
     // what the hunter could see of it (founder test 0.9.6: "I walked around these places a couple of times and never saw them")
     var onScreenS = 0f; var nearS = 0f; var closestM = 99f
     var depthLooks = 0; var hidOld = 0; var hidNew = 0
@@ -87,18 +93,23 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         fun autoHidden(count: Int, why: String)
         /** after leaving the app mid-hunt: the room was found again (ok) or not yet after 20 s (back of all pins came back) */
         fun roomBack(ok: Boolean, back: Int, of: Int)
+        /** the two marks: "learned" (n), "seen" (n of 2 seen), "room" (the saved room is back), or why a photo was refused:
+         *  "detail", "surface", "tracking", "unseen", "close" */
+        fun mark(what: String, n: Int)
     }
 
     /** SCAN = solo: the player looks around the room, the app collects spots and hides the animals itself */
     enum class Mode { HIDE, SCAN, COVER, HUNT, DONE }
 
     /** a place an animal could stand: upward-facing, seen from where the player walked */
-    private class Spot(var pose: com.google.ar.core.Pose, var trackable: com.google.ar.core.Trackable, val kind: String,
+    private class Spot(var pose: com.google.ar.core.Pose, var trackable: com.google.ar.core.Trackable?, val kind: String,
                        val seenFrom: MutableSet<Int> = HashSet()) {
         /** seen from two or more corners of the room = really there (founder Nov 29: scan from the 4 furthest walls, then match) */
         val confirmed get() = seenFrom.size >= 2
         // what the games taught about this place (founder Nov 29: "every search becomes a way to improve the levels of difficulty")
         var found = 0; var missed = 0; var findSecs = 0f
+        /** a remembered room: the surface it stands on, until Google AR sees that surface again */
+        var surf: Surf? = null
         /** 0 = found at once, 1 = took long or never found; null = no game yet */
         val hardness: Float? get() = if (found + missed == 0) null else (missed + min(findSecs / 90f, found.toFloat())) / (found + missed)
     }
@@ -118,6 +129,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             Kind("lento", "Lento", 0.39f, 0.6f, 2.5f),    // three-toed sloth sitting, about 50 cm tall (Hunyuan 2.1 painted body Dec 2: height = 1.27 x depth): up high, never the floor
             Kind("azulita", "Azulita", 0.095f, 0.3f, 2.5f), // blue morpho resting, wings half open, about 11 cm tall as before: tiny, never the floor (Hunyuan 2.1 painted body Dec 27)
             Kind("cuernos", "Cuernos", 0.16f, 0.4f, 2.5f)) // Hercules beetle male, 16 cm with its horn (real ones reach 18): tables, shelves and bar tops, never the floor (Hunyuan 2.1 painted body Dec 29)
+        const val SQUARE = 0.92f     // the mark photo square, as a share of the screen width
         const val MAX_ANIMALS = 10   // founder Nov 28: "Why do we need to use only 5 animals?" -> up to 10, lighter bodies
     }
 
@@ -126,7 +138,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         setRenderer(this@HuntGL); renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
     }
 
-    private var session: Session? = null
+    private var session: Session? = null; private var arConfig: Config? = null
     var failed: String? = null; private set
     var depthOn = false; private set
     /** set when a shader would not build: the screen says so instead of silently showing nothing */
@@ -199,7 +211,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                     c.instantPlacementMode = Config.InstantPlacementMode.DISABLED
                     depthOn = s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)
                     c.depthMode = if (depthOn) Config.DepthMode.AUTOMATIC else Config.DepthMode.DISABLED
-                    s.configure(c)
+                    s.configure(c); arConfig = c
                     Diary.note("Google AR started · depth ${if (depthOn) "ON" else "not supported"} · light: ambient intensity")
                 }
             } catch (e: Exception) { failed = e.javaClass.simpleName; Diary.note("Google AR failed to start: $failed"); return false }
@@ -208,7 +220,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         try { session?.resume() } catch (e: Exception) { failed = e.javaClass.simpleName; Diary.note("Google AR failed to resume: $failed"); return false }
         if (leftHunt) {
             leftHunt = false
-            if (mode == Mode.HUNT) { findingSince = 0L; roomAsked = false; animals.forEach { it.pausedSince = 0L }; findingRoom = true
+            if (mode == Mode.HUNT) { findingSince = 0L; roomAsked = false; animals.forEach { it.pausedSince = 0L }; freshLook(); findingRoom = true
                 Diary.note("came back to the hunt: finding the room again · clock stopped") }
         }
         view.onResume()
@@ -220,7 +232,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     // the animals stay out of sight until their pins are back; after 20 s it asks: keep looking, or hide them again.
     @Volatile var findingRoom = false; private set
     private var findingSince = 0L; private var roomAsked = false; @Volatile private var leftHunt = false
-    fun keepLooking() { findingSince = 0L; roomAsked = false; Diary.note("room: keep looking") }
+    fun keepLooking() { findingSince = 0L; roomAsked = false; freshLook(); Diary.note("room: keep looking") }
     fun stopFinding() { findingRoom = false }
     fun pause() { if (mode == Mode.HUNT) leftHunt = true; view.onPause(); session?.pause() }
     fun close() { session?.close(); session = null }
@@ -353,7 +365,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
             tap?.let { t -> tap = null; handleTap(frame, t[0], t[1], ok, eye) }
 
-            if (forgetAsked) { forgetAsked = false; spots.clear(); stations.clear(); Diary.note("room forgotten: scan spots and corners cleared") }
+            if (forgetAsked) { forgetAsked = false; spots.clear(); stations.clear(); dropMarks(); Diary.note("room forgotten: scan spots and corners cleared") }
+            watchMarks(frame, cam, ok)
             if (mode == Mode.SCAN && ok) { collectSpots(frame, eye); cornerCheck(eye) }
             // founder Nov 29: "every game as a new reading for places on the room" -> the hunt keeps reading it too (lighter: every 12th frame)
             if (mode == Mode.HUNT && ok) { val t1 = System.nanoTime(); collectSpots(frame, eye, hunting = true); tRead += System.nanoTime() - t1 }
@@ -457,23 +470,26 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
      *  shadow too, and comes back below 55 %. Partly covered = the part in view still shows. */
     private var coverFrame = 0; private var lastCoverMs = 0L
     // 0.9.17: Google AR's upright surfaces (walls, wardrobe and sofa fronts), read again every second
-    private var walls: List<Plane> = emptyList(); private var wallsAt = 0L
+    // 0.9.18: kept as plain outlines, so a remembered room's walls count too before Google AR has seen them again
+    private var walls: List<Surf> = emptyList(); private var wallsAt = 0L
+    private var remembered: List<Surf> = emptyList()
+    private fun surfOf(p: Plane): Surf { val c = p.centerPose; val b = p.polygon.duplicate(); b.rewind()
+        return Surf(floatArrayOf(c.tx(), c.ty(), c.tz()), c.xAxis, c.yAxis, c.zAxis, FloatArray(b.remaining()).also { b.get(it) }, p.type == Plane.Type.VERTICAL) }
+    private fun livePlanes(): List<Plane> = runCatching { session?.getAllTrackables(Plane::class.java)?.filter {
+        it.trackingState == TrackingState.TRACKING && it.subsumedBy == null } }.getOrNull() ?: emptyList()
     private fun freshWalls() {
         val now = SystemClock.uptimeMillis(); if (now - wallsAt < 1000L) return; wallsAt = now
-        walls = runCatching { session?.getAllTrackables(Plane::class.java)?.filter {
-            it.type == Plane.Type.VERTICAL && it.trackingState == TrackingState.TRACKING && it.subsumedBy == null && it.extentX * it.extentZ > 0.25f } }.getOrNull() ?: emptyList()
+        walls = livePlanes().filter { it.type == Plane.Type.VERTICAL && it.extentX * it.extentZ > 0.25f }.map { surfOf(it) } + remembered.filter { it.upright }
     }
     /** how far along a -> b (metres) the first real upright surface stands, or null = nothing in between */
     private fun wallBetween(ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float): Float? {
         val len = dist(bx - ax, by - ay, bz - az); var best: Float? = null
         for (wl in walls) {
-            val c = wl.centerPose; val n = c.yAxis
-            val da = (ax - c.tx()) * n[0] + (ay - c.ty()) * n[1] + (az - c.tz()) * n[2]
-            val db = (bx - c.tx()) * n[0] + (by - c.ty()) * n[1] + (bz - c.tz()) * n[2]
+            val da = wl.off(ax, ay, az); val db = wl.off(bx, by, bz)
             if (da * db >= 0f) continue
             val t = da / (da - db); val d = t * len
             if (best != null && d >= best) continue
-            if (wl.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t))) best = d
+            if (wl.has(ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t)) best = d
         }
         return best
     }
@@ -551,6 +567,225 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         }
     }
 
+    // ------------------------------------------------------------------ the room's two marks (0.9.18, founder Dec 29: "yes please")
+    // The player photographs two flat, detailed things on the walls. Google AR then knows them again, and together they give the room
+    // its own numbers (Room.kt): a lost room comes back, and the next game in this room needs no four-corner scan.
+    private val roomDir get() = File(a.filesDir, "room")
+    /** is there a room from an earlier game? */
+    val roomSaved get() = File(roomDir, "room.json").exists()
+    fun markPhoto(n: Int): Bitmap? = runCatching { BitmapFactory.decodeFile(File(roomDir, "mark$n.png").path) }.getOrNull()
+    private val markPic = arrayOfNulls<Bitmap>(2); private val markWide = FloatArray(2)
+    /** pinned where each mark hangs, so the room's numbers follow Google AR's own small corrections */
+    private val markPin = arrayOfNulls<Anchor>(2)
+    private var roomFrame: RoomFrame? = null
+    /** both marks are learned and their place in this room is known */
+    @Volatile var marksKnown = false; private set
+    // what the camera sees of them now: centre, first and last sighting of an unbroken look
+    private val seenAt = arrayOfNulls<FloatArray>(2); private val seenPose = arrayOfNulls<com.google.ar.core.Pose>(2)
+    private val seenRun = IntArray(2); private val seenLast = LongArray(2); private val steady = BooleanArray(2)
+    /** how many of the two were seen steadily since the last [freshLook] */
+    @Volatile var marksSeen = 0; private set
+    @Volatile private var photoAsk = 0; @Volatile private var lookAsk = false; @Volatile private var stopAsk = false
+    private var learning = 0; private var learnSince = 0L; private var saved: SavedRoom? = null; private var wrongNoted = 0L
+
+
+    /** photograph what is in the square as mark [n] (1 or 2) */
+    fun takeMark(n: Int) { photoAsk = n }
+    /** watch for the saved room's marks */
+    fun lookForRoom() { lookAsk = true }
+    fun stopMarks() { stopAsk = true }
+
+    /** the marks can bring this round's animals back */
+    val marksHelp get() = marksKnown && animals.any { it.inRoom != null }
+    private fun freshLook() { for (i in 0..1) { seenRun[i] = 0; steady[i] = false }; marksSeen = 0 }
+    private fun dropMarks() {
+        val had = markPic.any { it != null }
+        for (i in 0..1) { markPic[i] = null; markPin[i]?.detach(); markPin[i] = null }
+        roomFrame = null; marksKnown = false; learning = 0; saved = null; remembered = emptyList(); wallsAt = 0L; freshLook()
+        if (had) loadPictures()
+    }
+    /** tell Google AR which pictures to look for; false = it refused one (not enough detail) */
+    private fun loadPictures(): Boolean {
+        val s = session ?: return false; val c = arConfig ?: return false; var ok = true
+        val db = AugmentedImageDatabase(s)
+        for (i in 0..1) markPic[i]?.let { b -> try { db.addImage("mark${i + 1}", b, markWide[i]) } catch (e: Exception) { ok = false; Diary.note("mark ${i + 1} refused by Google AR: ${e.javaClass.simpleName}") } }
+        if (!ok) return false
+        return try { c.augmentedImageDatabase = db; s.configure(c); true } catch (e: Exception) { Diary.note("marks: Google AR would not take the pictures: ${e.javaClass.simpleName}"); false }
+    }
+
+    private fun watchMarks(frame: Frame, cam: com.google.ar.core.Camera, ok: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        if (stopAsk) { stopAsk = false; photoAsk = 0; lookAsk = false; saved = null; if (learning > 0) { markPic[learning - 1] = null; learning = 0 } }
+        if (lookAsk) { lookAsk = false; openSaved() }
+        if (photoAsk > 0) { val n = photoAsk; photoAsk = 0; if (ok) photograph(frame, cam, n) else ui.mark("tracking", n) }
+        if (markPic.all { it == null }) return
+        if (!ok) { freshLook(); return }
+        for (img in frame.getUpdatedTrackables(AugmentedImage::class.java)) {
+            if (img.trackingState != TrackingState.TRACKING || img.trackingMethod != AugmentedImage.TrackingMethod.FULL_TRACKING) continue
+            val i = when (img.name) { "mark1" -> 0; "mark2" -> 1; else -> continue }
+            if (markPic[i] == null) continue
+            seenRun[i] = if (now - seenLast[i] < 300) seenRun[i] + 1 else 1
+            seenLast[i] = now; val p = img.centerPose; seenPose[i] = p; seenAt[i] = floatArrayOf(p.tx(), p.ty(), p.tz())
+            if (seenRun[i] >= 12 && !steady[i]) { steady[i] = true; marksSeen = steady.count { it }
+                if (saved != null || findingRoom) { Diary.note("mark ${i + 1} seen"); ui.mark("seen", marksSeen) } }
+        }
+        when {
+            learning > 0 -> learn(now)
+            saved != null -> if (marksSeen == 2) roomFromFile(now)
+        }
+        // the room's numbers follow the pins while they hold
+        val a0 = markPin[0]; val b0 = markPin[1]
+        if (marksKnown && !findingRoom && a0?.trackingState == TrackingState.TRACKING && b0?.trackingState == TrackingState.TRACKING)
+            roomFrame = RoomFrame.of(at(a0), at(b0))
+    }
+    private fun at(an: Anchor) = an.pose.let { floatArrayOf(it.tx(), it.ty(), it.tz()) }
+
+    /** the middle of the camera picture, inside the square on screen, with its real width */
+    private fun photograph(frame: Frame, cam: com.google.ar.core.Camera, n: Int) {
+        try {
+            // the square's corners on screen -> the same corners in the camera's own picture (it lies on its side)
+            val half = w * SQUARE / 2; val out = FloatArray(4)
+            frame.transformCoordinates2d(Coordinates2d.VIEW, floatArrayOf(w / 2f - half, h / 2f - half, w / 2f + half, h / 2f + half), Coordinates2d.IMAGE_PIXELS, out)
+            val hit = surfaceHit(frame.hitTest(w / 2f, h / 2f)); val enc = encAt(0f, 0f)
+            val deep = if (enc > 0 && enc and 0x8000 == 0) (enc and 0x7FFF) / 1000f else 0f
+            val far = hit?.distance ?: deep
+            if (far < 0.2f || far > 4f) { Diary.note("mark $n photo refused: no surface measured there"); ui.mark("surface", n); return }
+            val (bmp, side) = frame.acquireCameraImage().use { img ->
+                val x0 = min(out[0], out[2]).toInt().coerceIn(0, img.width - 2); val y0 = min(out[1], out[3]).toInt().coerceIn(0, img.height - 2)
+                val side = min(abs(out[2] - out[0]), abs(out[3] - out[1])).toInt().coerceAtMost(min(img.width - x0, img.height - y0))
+                val pl = img.planes[0]; val b = pl.buffer; val px = IntArray(side * side)
+                for (y in 0 until side) for (x in 0 until side) { val g = b.get((y0 + y) * pl.rowStride + (x0 + x) * pl.pixelStride).toInt() and 255
+                    px[y * side + x] = (255 shl 24) or (g shl 16) or (g shl 8) or g }
+                Bitmap.createBitmap(px, side, side, Bitmap.Config.ARGB_8888) to side
+            }
+            val i = n - 1; val wide = (side * far / cam.imageIntrinsics.focalLength[0]).coerceIn(0.05f, 4f)
+            markPic[i] = bmp; markWide[i] = wide; markPin[i]?.detach(); markPin[i] = null; marksKnown = false
+            if (!loadPictures()) { markPic[i] = null; loadPictures(); ui.mark("detail", n); return }
+            freshLook(); learning = n; learnSince = SystemClock.uptimeMillis()
+            Diary.note("mark $n photographed: %d px · %.2f m wide · %.2f m away (surface %.2f, depth %.2f)".format(side, wide, far, hit?.distance ?: 0f, deep))
+        } catch (e: Exception) { Diary.note("mark $n photo failed: ${e.javaClass.simpleName} ${e.message}"); ui.mark("tracking", n) }
+    }
+    /** the photo counts once Google AR has known it again in the live picture for 12 frames */
+    private fun learn(now: Long) {
+        val n = learning; val i = n - 1
+        if (!steady[i]) {
+            if (now - learnSince > 12_000) { learning = 0; markPic[i] = null; loadPictures(); Diary.note("mark $n not known again in 12 s: another one asked"); ui.mark("unseen", n) }
+            return
+        }
+        learning = 0
+        val here = seenAt[i]!!
+        if (n == 2) { val first = markPin[0]?.let { at(it) }
+            if (first == null || RoomFrame.apart(first, here) < 1f) { markPic[1] = null; loadPictures(); Diary.note("mark 2 too close to mark 1"); ui.mark("close", 2); return } }
+        markPin[i] = session?.createAnchor(seenPose[i]!!)
+        Diary.note("mark $n learned in %.1f s".format((now - learnSince) / 1000f))
+        if (n == 2) {
+            val a0 = at(markPin[0]!!); roomFrame = RoomFrame.of(a0, here); marksKnown = true
+            Diary.note("both marks learned · %.2f m apart".format(RoomFrame.apart(a0, here)))
+            saveRoom("new room")
+        }
+        ui.mark("learned", n)
+    }
+
+    /** write the room down in its own numbers: marks, corners, places (with what the games taught) and surfaces */
+    private fun saveRoom(why: String) {
+        val f = roomFrame ?: return; val a0 = markPin[0] ?: return; val b0 = markPin[1] ?: return
+        if (!marksKnown || !lastTrackOk || stations.size < 4 || spots.isEmpty()) return
+        try {
+            val live = livePlanes().filter { it.type != Plane.Type.HORIZONTAL_DOWNWARD_FACING && it.extentX * it.extentZ >= 0.09f }.map { surfOf(it) }
+            // a remembered surface stays unless Google AR sees the same one again now
+            val old = remembered.filter { m -> live.none { it.upright == m.upright && abs(it.off(m.o[0], m.o[1], m.o[2])) < 0.15f && it.has(m.o[0], m.o[1], m.o[2]) } }
+            val pa = at(a0); val pb = at(b0)
+            val room = SavedRoom(markWide[0], markWide[1], RoomFrame.apart(pa, pb), pb[1] - pa[1],
+                stations.map { f.toRoom(floatArrayOf(it[0], 0f, it[1])) },
+                spots.map { SavedSpot(f.toRoom(floatArrayOf(it.pose.tx(), it.pose.ty(), it.pose.tz())), it.kind, it.seenFrom.toList(), it.found, it.missed, it.findSecs) },
+                (live + old).sortedByDescending { it.area() }.take(60).map { it.toRoom(f) })
+            val pics = markPic.map { it!! }
+            Thread { try { synchronized(this) {
+                val dir = roomDir; dir.mkdirs()
+                pics.forEachIndexed { i, b -> File(dir, "mark${i + 1}.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+                val t = File(dir, "room.tmp"); t.writeText(room.toJson()); check(t.renameTo(File(dir, "room.json")))
+                Diary.note("room saved ($why): ${room.spots.size} places · ${room.surfs.size} surfaces")
+            } } catch (e: Exception) { Diary.note("room not saved: ${e.javaClass.simpleName} ${e.message}") } }.start()
+        } catch (e: Exception) { Diary.note("room not saved: ${e.javaClass.simpleName} ${e.message}") }
+    }
+
+    private fun openSaved() {
+        try {
+            val r = SavedRoom.fromJson(File(roomDir, "room.json").readText())
+            for (i in 0..1) { markPic[i] = markPhoto(i + 1) ?: error("photo ${i + 1} missing"); markPin[i]?.detach(); markPin[i] = null }
+            markWide[0] = r.width1; markWide[1] = r.width2; marksKnown = false
+            check(loadPictures()); freshLook(); learning = 0; saved = r
+            Diary.note("looking for the saved room: ${r.spots.size} places · marks %.2f m apart".format(r.apart))
+        } catch (e: Exception) { dropMarks(); Diary.note("saved room could not be opened: ${e.message}"); ui.mark("nofile", 0) }
+    }
+    private fun pinMarks() { val s = session ?: return; for (i in 0..1) { markPin[i]?.detach(); markPin[i] = s.createAnchor(seenPose[i]!!) } }
+
+    /** both marks of the saved room are in sight: everything known about it goes back to where it is */
+    private fun roomFromFile(now: Long) {
+        val r = saved ?: return; val pa = seenAt[0]!!; val pb = seenAt[1]!!
+        if (!RoomFrame.same(r.apart, r.rise, pa, pb)) {
+            if (now - wrongNoted > 5_000) { wrongNoted = now; Diary.note("the marks do not match the saved room: %.2f m apart, were %.2f".format(RoomFrame.apart(pa, pb), r.apart)) }
+            freshLook(); ui.mark("seen", 0); return
+        }
+        pinMarks(); val f = RoomFrame.of(pa, pb); roomFrame = f; saved = null; marksKnown = true
+        var surfs = r.surfs.map { it.toWorld(f) }
+        // heights: Google AR's floor and tables, where it already sees the same ones, are truer than the marks
+        val up = livePlanes().filter { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING && it.extentX * it.extentZ > 0.3f }
+        val steps = up.mapNotNull { p -> val c = p.centerPose
+            surfs.filter { !it.upright && it.has(c.tx(), it.o[1], c.tz()) }.map { c.ty() - it.o[1] }.filter { abs(it) < 0.2f }.minByOrNull { abs(it) } }.sorted()
+        val dy = if (steps.isEmpty()) 0f else steps[steps.size / 2]
+        surfs = surfs.map { it.raised(dy) }; remembered = surfs; wallsAt = 0L
+        stations.clear(); r.corners.forEach { c -> f.toWorld(c).let { stations.add(floatArrayOf(it[0], it[2])) } }
+        spots.clear(); hiddenAt.clear()
+        for (s in r.spots) { val p = f.toWorld(s.p)
+            spots.add(Spot(com.google.ar.core.Pose.makeTranslation(p[0], p[1] + dy, p[2]), null, s.kind, HashSet(s.from)).also { it.found = s.found; it.missed = s.missed; it.findSecs = s.secs }) }
+        Diary.note("the saved room is back: ${spots.size} places · ${surfs.size} surfaces · marks %.2f m apart, were %.2f · heights moved %.2f m by ${steps.size} surfaces".format(RoomFrame.apart(pa, pb), r.apart, dy))
+        ui.mark("room", 2)
+    }
+
+    /** mid-hunt, both marks seen again: every hidden animal goes back to its place in the room. False = not these marks, or no numbers */
+    private fun backByMarks(): Boolean {
+        val was = roomFrame ?: return false; val s = session ?: return false; val pa = seenAt[0]!!; val pb = seenAt[1]!!
+        val a0 = markPin[0]?.let { at(it) }; val b0 = markPin[1]?.let { at(it) }
+        if (!marksKnown || a0 == null || b0 == null || animals.none { it.inRoom != null }) return false
+        if (!RoomFrame.same(RoomFrame.apart(a0, b0), b0[1] - a0[1], pa, pb)) { Diary.note("the marks seen do not match this room"); freshLook(); return false }
+        val f = RoomFrame.of(pa, pb); var far = 0f; var moved = 0
+        for (an in animals) {
+            val p = f.toWorld(an.inRoom ?: continue); val o = an.anchor.pose
+            val fresh = runCatching { s.createAnchor(com.google.ar.core.Pose.makeTranslation(p[0], p[1], p[2])) }.getOrNull() ?: continue
+            far = max(far, dist(p[0] - o.tx(), p[1] - o.ty(), p[2] - o.tz()))
+            an.anchor.detach(); an.anchor = fresh; an.pausedSince = 0L; an.waitLong = false; an.settled = false
+            an.yawDeg += Math.toDegrees((f.yaw - was.yaw).toDouble()).toFloat(); moved++
+        }
+        // the places, corners and surfaces move with the room too
+        fun shift(p: FloatArray) = f.toWorld(was.toRoom(p))
+        for (sp in spots) shift(floatArrayOf(sp.pose.tx(), sp.pose.ty(), sp.pose.tz())).let { sp.pose = com.google.ar.core.Pose.makeTranslation(it[0], it[1], it[2]) }
+        for (st in stations) shift(floatArrayOf(st[0], 0f, st[1])).let { st[0] = it[0]; st[1] = it[2] }
+        remembered = remembered.map { it.toRoom(was).toWorld(f) }; wallsAt = 0L
+        pinMarks(); roomFrame = f; findingRoom = false
+        Diary.note("room found again by its two marks: $moved animals put back · the numbers had moved up to %.2f m".format(far))
+        ui.roomBack(true, moved, animals.size); return true
+    }
+
+    /** an animal placed from memory or from the marks stands exactly on the surface once Google AR measures it (up to 12 cm, once) */
+    private var settleFrame = 0
+    private fun settle() {
+        if (++settleFrame % 30 != 0 || animals.none { !it.settled && !it.found }) return
+        val up = livePlanes().filter { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING && it.extentX * it.extentZ > 0.09f }
+        for (an in animals) {
+            if (an.settled || an.found || an.anchor.trackingState != TrackingState.TRACKING) continue
+            val p = an.anchor.pose
+            val y = up.filter { it.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(p.tx(), it.centerPose.ty(), p.tz())) }
+                .map { it.centerPose.ty() }.filter { abs(it - p.ty()) < 0.12f }.minByOrNull { abs(it - p.ty()) } ?: continue
+            an.settled = true
+            if (abs(y - p.ty()) < 0.01f) continue
+            val fresh = runCatching { session?.createAnchor(com.google.ar.core.Pose.makeTranslation(p.tx(), y, p.tz())) }.getOrNull() ?: continue
+            Diary.note("#${an.id} ${an.kind.label} set on its surface: moved %.0f cm up or down".format((y - p.ty()) * 100))
+            an.anchor.detach(); an.anchor = fresh
+            an.inRoom = roomFrame?.toRoom(floatArrayOf(p.tx(), y, p.tz())) ?: an.inRoom
+        }
+    }
+
     // ------------------------------------------------------------------ taps
     private fun handleTap(frame: Frame, x: Float, y: Float, ok: Boolean, eye: com.google.ar.core.Pose) {
         when (mode) {
@@ -567,6 +802,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 val face = Math.toDegrees(atan2((eye.tz() - p.tz()).toDouble(), -(eye.tx() - p.tx()).toDouble())).toFloat()
                 val k = KINDS[hideKind.coerceIn(0, KINDS.size - 1)]
                 val an = Animal(nextId++, k, anchor, k.realM * sizeScale, blend, 9f + 6f * r, r * 9f, face + (if (r < 0.5f) -1 else 1) * (25f + 30f * r))
+                an.inRoom = roomFrame?.toRoom(floatArrayOf(p.tx(), p.ty(), p.tz()))
                 animals.add(an)
                 val dist = dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz())
                 Diary.note("hidden #${an.id} ${k.label}: on ${kind(hit)} · %.2f m away · height %.2f m vs phone · size %.2f m · blend %.2f".format(dist, p.ty() - eye.ty(), an.widthM, blend))
@@ -696,10 +932,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // Founder test 0.9.5, round 4: 342 places shrank to 72 (Google AR re-drew its surfaces after 7 minutes, so most places'
         // own planes moved or stopped, and the tables went: 5 raised animals had no place). Now a place whose own plane went
         // is handed to any live surface right under it at about the same height; it is dropped only if nothing real is there.
-        val livePlanes = runCatching { session?.getAllTrackables(Plane::class.java)?.filter {
-            it.trackingState == TrackingState.TRACKING && it.subsumedBy == null && it.type == Plane.Type.HORIZONTAL_UPWARD_FACING } }
-            .getOrNull() ?: emptyList()
-        var rehomed = 0
+        val livePlanes = livePlanes().filter { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
+        var rehomed = 0; var fromMemory = 0
         val real = spots.filter { sp ->
             var pl = sp.trackable as? Plane
             while (pl?.subsumedBy != null) pl = pl.subsumedBy
@@ -707,10 +941,17 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             val home = if (own) pl!! else livePlanes.firstOrNull { lp ->
                 abs(lp.centerPose.ty() - sp.pose.ty()) <= 0.1f &&
                     lp.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(sp.pose.tx(), lp.centerPose.ty(), sp.pose.tz()))
-            }?.also { rehomed++ } ?: return@filter false
+            }?.also { rehomed++ }
+            if (home == null) {   // 0.9.18: a remembered room: Google AR has not seen this surface again yet, the last game measured it
+                val m = remembered.firstOrNull { !it.upright && abs(it.o[1] - sp.pose.ty()) <= 0.1f && it.has(sp.pose.tx(), it.o[1], sp.pose.tz()) } ?: return@filter false
+                sp.pose = com.google.ar.core.Pose.makeTranslation(sp.pose.tx(), m.o[1], sp.pose.tz()); sp.trackable = null; sp.surf = m; fromMemory++
+                return@filter true
+            }
+            sp.surf = null
             sp.pose = com.google.ar.core.Pose.makeTranslation(sp.pose.tx(), home.centerPose.ty(), sp.pose.tz()); sp.trackable = home
             true
         }
+        if (fromMemory > 0) Diary.note("places: $fromMemory stand on surfaces remembered from the last game")
         if (rehomed > 0) Diary.note("places: $rehomed moved onto the surface Google AR now sees under them")
         // only the scanned room; if that gives too few places (corners tapped far from the walls), up to 2 m around it, seen in the scan itself
         wallsAt = 0L; freshWalls()
@@ -732,7 +973,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             Diary.note("place heights: floor ${g[0]?.size ?: 0} · under 0.6 m ${g[1]?.size ?: 0} · 0.6-0.9 m ${g[2]?.size ?: 0} · 0.9-1.3 m ${g[3]?.size ?: 0} · above 1.3 m ${g[4]?.size ?: 0}")
         }
         /** the surface a place sits on (followed to the plane that swallowed it) */
-        fun surface(sp: Spot): Any { var pl: Plane? = sp.trackable as? Plane; while (true) { val up = pl?.subsumedBy ?: break; pl = up }; return pl ?: sp }
+        fun surface(sp: Spot): Any { var pl: Plane? = sp.trackable as? Plane; while (true) { val up = pl?.subsumedBy ?: break; pl = up }; return pl ?: sp.surf ?: sp }
         // the cast for this round: a mix, every kind at least once when there is room for it
         // founder Nov 29: "hide always as many different animals before repeating them" -> the whole cast once (shuffled), then again;
         // the ones that need a raised place go first (they have the fewest places), then the floor ones
@@ -753,21 +994,17 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // 0.9.12 (founder Dec 2: big ones "not seen until I step on them"; picked route 2): the floor was taken as "big enough by
         // itself", so a 1.6 m tapir could sit half inside a sofa or a wall. Now the floor is checked like tables: the whole body
         // on open floor Google AR measured (it stops at furniture), and every body point at least 12 cm from any wall.
-        val allPlanes = (session?.getAllTrackables(Plane::class.java) ?: emptyList()).filter { it.trackingState == TrackingState.TRACKING && it.subsumedBy == null }
-        val uprights = allPlanes.filter { it.type == Plane.Type.VERTICAL }
-        val floors = allPlanes.filter { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
-        fun nearWall(x: Float, y: Float, z: Float): Boolean = uprights.any { wl ->
-            val c = wl.centerPose; val n = c.yAxis
-            abs((x - c.tx()) * n[0] + (y - c.ty()) * n[1] + (z - c.tz()) * n[2]) < 0.12f &&
-                wl.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(x, y, z))
-        }
+        val seenNow = livePlanes().map { it to surfOf(it) }
+        val uprights = seenNow.filter { it.first.type == Plane.Type.VERTICAL }.map { it.second } + remembered.filter { it.upright }
+        val floors = seenNow.filter { it.first.type == Plane.Type.HORIZONTAL_UPWARD_FACING }.map { it.second } + remembered.filter { !it.upright }
+        fun nearWall(x: Float, y: Float, z: Float): Boolean = uprights.any { abs(it.off(x, y, z)) < 0.12f && it.has(x, y, z) }
         /** a turn (degrees) where the whole body, nose to tail and side to side, stands on this surface, or null = it does not fit
          *  (founder test 0.8.2: a 2 m tapir on a small table = most of it in the air). */
         fun fits(sp: Spot, k: Kind, len: Float): Float? {
             val start = (Math.random() * 360).toFloat()
             val y0 = sp.pose.ty()
-            val under: List<Plane> = if (onFloor(sp)) floors.filter { abs(it.centerPose.ty() - y0) < 0.15f }
-                else listOfNotNull(sp.trackable as? Plane)
+            val under: List<Surf> = if (onFloor(sp)) floors.filter { abs(it.o[1] - y0) < 0.15f }
+                else listOfNotNull((surface(sp) as? Plane)?.let { surfOf(it) } ?: sp.surf)
             if (under.isEmpty()) return null
             val hx = len * 0.5f; val hz = len * k.w * 0.5f
             val pts = ArrayList<Pair<Float, Float>>()
@@ -777,7 +1014,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 val c = cos(r).toFloat(); val sn = sin(r).toFloat()
                 val ok = pts.all { (x, z) ->
                     val wx = sp.pose.tx() + x * c + z * sn; val wz = sp.pose.tz() - x * sn + z * c
-                    under.any { pl -> pl.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(wx, pl.centerPose.ty(), wz)) } &&
+                    under.any { it.has(wx, it.o[1], wz) } &&
                         !nearWall(wx, y0 + 0.1f, wz) && !nearWall(wx, y0 + len * k.h * 0.6f, wz)
                 }
                 if (ok) return yaw
@@ -837,6 +1074,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             val anchor = runCatching { s.createAnchor(sp.pose) }.getOrNull() ?: continue
             val r = Math.random().toFloat()
             val an = Animal(nextId++, k, anchor, k.realM * sizeScale, blend, 9f + 6f * r, r * 9f, yaw)
+            an.inRoom = roomFrame?.toRoom(floatArrayOf(sp.pose.tx(), sp.pose.ty(), sp.pose.tz())); an.settled = sp.trackable != null
             animals.add(an); hiddenAt[an.id] = sp
             Diary.note("app hid #${an.id} ${k.label}: on ${if (onFloor(sp)) "floor" else sp.kind} · %.2f m above the floor · size %.2f m · seen from %d corners · blend %.2f".format(up(sp), an.widthM, sp.seenFrom.size, blend))
         }
@@ -1012,6 +1250,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             if (findingSince == 0L) findingSince = now
             val wait = animals.filter { !it.found }
             val back = wait.count { it.anchor.trackingState == TrackingState.TRACKING }
+            if (lastTrackOk && marksSeen == 2 && backByMarks()) return
             if (lastTrackOk && back == wait.size) {
                 findingRoom = false
                 Diary.note("room found again after %.1f s: all %d pins back where they were".format((now - findingSince) / 1000f, wait.size))
@@ -1028,6 +1267,12 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // 0.9.17: when ALL pins go on hold at once, Google AR lost the room itself (diary Dec 29: 1 s after hiding), and its numbers may
         // be off until it knows the room again: give it 8 s to bring the pins back by itself before pinning them anew.
         val roomLost = animals.size > 1 && animals.none { it.anchor.trackingState == TrackingState.TRACKING }
+        // 0.9.18: with the room's two marks known, a lost room is found again by looking at both; the clock stops meanwhile
+        if (mode == Mode.HUNT && marksHelp && roomLost && lastTrackOk && animals.any { it.pausedSince > 0L && now - it.pausedSince > 8_000 }) {
+            findingSince = now; roomAsked = false; findingRoom = true; freshLook()
+            Diary.note("the room was lost for 8 s: asking to look at both marks · clock stopped"); return
+        }
+        if (mode == Mode.HUNT && lastTrackOk) settle()
         if (lastTrackOk) for (an in animals) {
             val st = an.anchor.trackingState
             if (st == TrackingState.TRACKING) { an.pausedSince = 0L; continue }
@@ -1053,6 +1298,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             // the places learn: the ones nobody found this round count as hard
             for (an in animals) if (an.missed) hiddenAt[an.id]?.let { it.missed++ }
             hiddenAt.clear()
+            saveRoom("after the hunt")
             for (an in animals) {
                 val p = an.anchor.pose
                 val sp = toScreen(floatArrayOf(p.tx(), p.ty() + an.widthM * an.kind.h / 2, p.tz()))

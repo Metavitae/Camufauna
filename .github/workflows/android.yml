@@ -35,6 +35,10 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      # The room's own numbers (two marks): places must come back where they were.
+      - name: Room checks
+        run: gradle :app:testDebugUnitTest --no-daemon
+
       - name: Build APK
         run: gradle :app:assembleDebug --no-daemon
 

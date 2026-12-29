@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private lateinit var sub: TextView
     private lateinit var bar: LinearLayout
     private lateinit var hint: View
+    private lateinit var squareView: View
     private lateinit var topBox: LinearLayout
     private lateinit var help: TextView
     private lateinit var cover: LinearLayout
@@ -129,6 +130,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private fun setupCard(n: Int) {
         val g = gl ?: return
         g.mode = HuntGL.Mode.HIDE; g.clearAll()
+        if (markScreen != 0) leaveMarks()
         cover.visibility = View.GONE; bar.removeAllViews(); topBox.visibility = View.GONE; help.visibility = View.GONE
         card.removeAllViews(); card.visibility = View.VISIBLE
         fun head(q: String) {
@@ -216,8 +218,68 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         if (g.mode != HuntGL.Mode.SCAN) { g.clearAll(); Diary.note("scan started · ${g.spotCount} places and ${g.cornersDone} corners kept from before") }
         g.mode = HuntGL.Mode.SCAN; lastScanShown = 0L; hidingAsked = false
         if (g.cornersDone >= 4) { message(say("Step 1 of 3 · same room", "Paso 1 de 3 · mismo cuarto"), say("Hiding the animals…", "Escondiendo a los animales…"), scanText(g.spotCount)); startHiding(); return }
+        if (g.cornersDone == 0 && g.roomSaved) { lookScreen(); return }
         cornerScreen(g.cornersDone + 1)
     }
+
+    // ------------------------------------------------------------------ the room's two marks (founder Dec 29)
+    /** the photo square over the camera, only while a mark is being photographed */
+    private fun square(on: Boolean) { squareView.visibility = if (on) View.VISIBLE else View.GONE }
+    private var markScreen = 0   // 0 none, 1-2 photographing that mark, 3 looking for the saved room
+    /** after the 4 corners: photograph two things on the walls, so the game knows this room again */
+    private fun photoScreen(n: Int, note: String? = null) {
+        val g = gl ?: return
+        markScreen = n; bar.removeAllViews(); square(true)
+        message(say("Step 1 of 3 · picture $n of 2", "Paso 1 de 3 · foto $n de 2"),
+            if (n == 1) say("Fill the square with a poster or picture on a wall", "Llena el cuadro con un póster o cuadro en la pared")
+            else say("Now another one, more than a metre away", "Ahora otro, a más de un metro del primero"),
+            note ?: say("So the game knows this room next time", "Así el juego reconoce este cuarto la próxima vez"))
+        bar.addView(btn(say("Take picture $n", "Tomar foto $n"), primary = true) {
+            bar.removeAllViews(); sub.text = say("Keep pointing at it, hold still…", "Sigue apuntándole, sin moverte…"); g.takeMark(n)
+        }, wide(8, 0))
+        bar.addView(btn(say("Play without pictures", "Jugar sin fotos"), quiet = true) {
+            Diary.note("marks skipped at picture $n"); g.stopMarks(); markScreen = 0; square(false); hideNow()
+        }, wide(0, 0))
+    }
+    /** a room from an earlier game: look at its two pictures and skip the corners */
+    private fun lookScreen() {
+        val g = gl ?: return
+        markScreen = 3; g.lookForRoom(); bar.removeAllViews()
+        message(say("Step 1 of 3 · same room?", "Paso 1 de 3 · ¿mismo cuarto?"), say("Point at these two, one then the other", "Apunta a estos dos, uno y luego el otro"),
+            say("From about where you photographed them", "Más o menos desde donde les tomaste la foto"))
+        fun photo(n: Int) = android.widget.ImageView(this).apply {
+            contentDescription = say("Picture $n", "Foto $n")
+            g.markPhoto(n)?.let { b -> setImageBitmap(android.graphics.Bitmap.createBitmap(b, 0, 0, b.width, b.height, android.graphics.Matrix().apply { postRotate(90f) }, true)) }
+            background = glass(12f); setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        bar.addView(LinearLayout(this).apply { gravity = Gravity.CENTER
+            for (n in 1..2) addView(photo(n), LinearLayout.LayoutParams(dp(110), dp(110)).apply { setMargins(dp(6), 0, dp(6), dp(8)) }) }, wide(0, 0))
+        bar.addView(row(btn(say("Back", "Atrás"), quiet = true) { leaveMarks(); setupCard(3) },
+            btn(say("New room", "Cuarto nuevo")) { leaveMarks(); g.forgetRoom(); Diary.note("new room asked"); cornerScreen(1); sub.text = scanText(0, 0) }))
+    }
+    private fun leaveMarks() { gl?.stopMarks(); markScreen = 0; square(false) }
+    private fun hideNow() {
+        bar.removeAllViews()
+        message(say("Step 1 of 3 · room ready", "Paso 1 de 3 · cuarto listo"), say("Hiding the animals…", "Escondiendo a los animales…"), scanText(gl?.spotCount ?: 0)); startHiding()
+    }
+    override fun mark(what: String, n: Int) = ui.post {
+        val g = gl ?: return@post
+        if (g.mode == HuntGL.Mode.HUNT) { if (what == "seen") beep(ToneGenerator.TONE_PROP_BEEP2); return@post }   // the clock's screen says the rest
+        if (g.mode != HuntGL.Mode.SCAN || markScreen == 0) return@post
+        when (what) {
+            "learned" -> { beep(ToneGenerator.TONE_PROP_ACK); if (n == 1) photoScreen(2) else { markScreen = 0; square(false); hideNow() } }
+            "seen" -> if (markScreen == 3) { if (n > 0) beep(ToneGenerator.TONE_PROP_BEEP2)
+                sub.text = if (n > 0) say("One found ✓ · now the other", "Uno listo ✓ · ahora el otro") else say("Those two don't match this room · try again", "Esos dos no coinciden con el cuarto · intenta otra vez") }
+            "room" -> { beep(ToneGenerator.TONE_PROP_ACK); markScreen = 0; hideNow() }
+            "nofile" -> { markScreen = 0; cornerScreen(1) }
+            else -> { beep(ToneGenerator.TONE_PROP_NACK); photoScreen(n, when (what) {
+                "detail" -> say("Too plain. Pick one with more detail", "Muy liso. Elige uno con más detalle")
+                "surface" -> say("Can't measure it: move slowly, then try again", "No puedo medirlo: muévete despacio e intenta otra vez")
+                "close" -> say("Too close to the first. Pick one farther away", "Muy cerca del primero. Elige uno más lejos")
+                "unseen" -> say("I couldn't recognise it. Try another one", "No pude reconocerlo. Prueba con otro")
+                else -> say("Move slowly, then try again", "Muévete despacio e intenta otra vez") }) }
+        }
+    }.let { }
     private fun cornerScreen(n: Int) {
         val g = gl ?: return
         bar.removeAllViews()
@@ -293,7 +355,9 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         if (away || g.findingRoom) {   // stopped: push the end (and the start, so find times leave the gap out) forward
             huntEndsAt += dt; g.huntEndsAt = huntEndsAt; g.huntStartedAt += dt
             if (!away && !roomAskShown) message(say("Finding the room · clock stopped", "Buscando el cuarto · reloj detenido"),
-                say("Point the phone at where you were playing", "Apunta el teléfono a donde estabas jugando"),
+                if (!g.marksHelp) say("Point the phone at where you were playing", "Apunta el teléfono a donde estabas jugando")
+                else if (g.marksSeen == 1) say("One found ✓ · now the other picture", "Uno listo ✓ · ahora la otra foto")
+                else say("Point at your two pictures, one then the other", "Apunta a tus dos fotos, una y luego la otra"),
                 say("Move slowly · the animals come back when it knows the room", "Muévete despacio · los animales vuelven cuando reconozca el cuarto"))
             ui.postDelayed({ clock() }, 250); return
         }
@@ -358,6 +422,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         if (g.mode != HuntGL.Mode.SCAN) return@post
         beep(ToneGenerator.TONE_PROP_ACK)
         if (done < 4) cornerScreen(done + 1)
+        else if (!g.marksKnown) photoScreen(1)
         else { bar.removeAllViews(); message(say("Step 1 of 3 · all 4 corners", "Paso 1 de 3 · las 4 esquinas"), say("Matching the corners · hiding the animals…", "Juntando las esquinas · escondiendo a los animales…"), scanText(g.spotCount)); startHiding() }
     }.let { }
     override fun autoHidden(count: Int, why: String) = ui.post {
@@ -411,6 +476,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         listOf(
             say("Animals hide in your real room. You find them with the phone's camera.", "Los animales se esconden en tu cuarto real. Los encuentras con la cámara del teléfono."),
             say("The app hides them: walk slowly and look all around. They hide by themselves when the phone has seen enough.", "La app los esconde: camina despacio y mira todo alrededor. Se esconden solos cuando el teléfono ha visto suficiente."),
+            say("Photograph two pictures on your walls, and the game knows the room next time.", "Toma foto a dos cuadros de tus paredes y el juego reconocerá el cuarto la próxima vez."),
             say("A friend hides them: they tap real spots, then pass you the phone.", "Un amigo los esconde: toca lugares reales y te pasa el teléfono."),
             say("To find one, tap it. Watch for eyes catching the light.", "Para encontrar uno, tócalo. Fíjate en el brillo de los ojos.")
         ).forEach { box.addView(text(it, 17f, false), wide(0, 12)) }
@@ -427,6 +493,11 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
         }
         step = small(""); top = text("Camufauna Lab", 21f, true); sub = text("", 15f, false)
         topBox.addView(step); topBox.addView(top); topBox.addView(sub)
+        // under the texts and buttons: the square a mark must fill (HuntGL.SQUARE of the width, in the middle)
+        squareView = View(this).apply { visibility = View.GONE
+            background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(0); setStroke(dp(3), 0xFFE58F55.toInt()) } }
+        val sq = (resources.displayMetrics.widthPixels * HuntGL.SQUARE).toInt()
+        root.addView(squareView, FrameLayout.LayoutParams(sq, sq, Gravity.CENTER))
         root.addView(topBox, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(dp(12), dp(34), dp(12), 0) })
         help = btn("?") { showHowTo() }
         root.addView(help, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(118), dp(14), 0) })
