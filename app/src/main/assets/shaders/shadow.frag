@@ -10,7 +10,7 @@ void main(){
     highp vec2 ra = texture2D(uDepth, cu).ra;
     highp float mm = floor(dot(ra, vec2(255.0, 65280.0)) + 0.5);
     highp float unsure = step(32767.5, mm); highp float realM = (mm - unsure * 32768.0) / 1000.0;
-    float gap = (0.25 + 0.12 * vDepth) * (1.0 + unsure);
+    float gap = (0.15 + 0.05 * vDepth) * (1.0 + 0.6 * unsure);   // 0.9.17: tighter, the same as HuntGL.hidesNew
     if (realM > 0.05) vis = clamp((realM - vDepth + gap) / 0.15, 0.0, 1.0);
   }
   gl_FragColor = vec4(0.0, 0.0, 0.0, vis * uDark * (1.0 - smoothstep(0.35, 1.0, r)));

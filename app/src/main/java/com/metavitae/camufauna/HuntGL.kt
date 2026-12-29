@@ -56,12 +56,12 @@ class Animal(val id: Int, val kind: Kind, @Volatile var anchor: Anchor, @Volatil
     /** the round ended and nobody found it: the reveal makes it stand out (founder test 0.9.5) */
     @Volatile var missed = false
     /** when its pin went on hold (0 = tracking) */
-    var pausedSince = 0L
+    var pausedSince = 0L; var waitLong = false
     // what the hunter could see of it (founder test 0.9.6: "I walked around these places a couple of times and never saw them")
     var onScreenS = 0f; var nearS = 0f; var closestM = 99f
     var depthLooks = 0; var hidOld = 0; var hidNew = 0
     /** 0.9.12: how much of it real things cover now (0..1, smoothed); almost all covered = it hides completely (no slivers) */
-    var cover = 0f; var allHidden = false; var hideFade = 0f; var allHiddenS = 0f
+    var cover = 0f; var allHidden = false; var hideFade = 0f; var allHiddenS = 0f; var wallLooks = 0
 }
 
 /**
@@ -312,6 +312,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         }
     }
 
+    private var lostEye: FloatArray? = null   // where the camera was when it last tracked
     override fun onDrawFrame(g: GL10?) {
         speedMeter()
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
@@ -339,8 +340,10 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 val why = if (ok) "" else cam.trackingFailureReason.name
                 Diary.note(if (ok) "tracking back" else "tracking lost: $why")
                 ui.tracking(ok, why)
+                if (ok) lostEye?.let { e -> Diary.note("the camera jumped %.1f m while tracking was lost".format(dist(cam.pose.tx() - e[0], cam.pose.ty() - e[1], cam.pose.tz() - e[2]))) }
             }
 
+            if (ok) lostEye = floatArrayOf(cam.pose.tx(), cam.pose.ty(), cam.pose.tz())
             readLight(frame)
             val haveDepth = depthOn && uploadDepth(frame)
 
@@ -430,11 +433,12 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         } catch (e: Exception) { false }   // no depth yet (first second, or too dark)
     }
 
-    /** the 0.9.10 rule, the same as animal.frag: hide where something real is in front by a gap that grows with distance
-     *  (25 cm + 12 % of the animal's distance), twice that where the depth is unsure */
+    /** the same rule as animal.frag and shadow.frag: hide where something real is in front by a gap that grows with distance.
+     *  0.9.17 (founder Dec 29: "animals keep on being seen even behind furnitures"): the 0.9.10 gap (25 cm + 12 %, twice when
+     *  unsure = 1.2 m at 3 m) let animals right behind a sofa through; now 15 cm + 5 %, and 1.6 x where the depth is unsure */
     private fun hidesNew(enc: Int, animalM: Float): Boolean {
         val unsure = enc and 0x8000 != 0; val realM = (enc and 0x7FFF) / 1000f
-        val gap = (0.25f + 0.12f * animalM) * (if (unsure) 2f else 1f)
+        val gap = (0.15f + 0.05f * animalM) * (if (unsure) 1.6f else 1f)
         return realM > 0.05f && realM < animalM - gap
     }
 
@@ -452,13 +456,35 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
      *  that real things cover almost completely (over 75 %, measured at 14 points of its body box, smoothed) hides completely,
      *  shadow too, and comes back below 55 %. Partly covered = the part in view still shows. */
     private var coverFrame = 0; private var lastCoverMs = 0L
+    // 0.9.17: Google AR's upright surfaces (walls, wardrobe and sofa fronts), read again every second
+    private var walls: List<Plane> = emptyList(); private var wallsAt = 0L
+    private fun freshWalls() {
+        val now = SystemClock.uptimeMillis(); if (now - wallsAt < 1000L) return; wallsAt = now
+        walls = runCatching { session?.getAllTrackables(Plane::class.java)?.filter {
+            it.type == Plane.Type.VERTICAL && it.trackingState == TrackingState.TRACKING && it.subsumedBy == null && it.extentX * it.extentZ > 0.25f } }.getOrNull() ?: emptyList()
+    }
+    /** how far along a -> b (metres) the first real upright surface stands, or null = nothing in between */
+    private fun wallBetween(ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float): Float? {
+        val len = dist(bx - ax, by - ay, bz - az); var best: Float? = null
+        for (wl in walls) {
+            val c = wl.centerPose; val n = c.yAxis
+            val da = (ax - c.tx()) * n[0] + (ay - c.ty()) * n[1] + (az - c.tz()) * n[2]
+            val db = (bx - c.tx()) * n[0] + (by - c.ty()) * n[1] + (bz - c.tz()) * n[2]
+            if (da * db >= 0f) continue
+            val t = da / (da - db); val d = t * len
+            if (best != null && d >= best) continue
+            if (wl.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t))) best = d
+        }
+        return best
+    }
     private fun coverCheck(eye: com.google.ar.core.Pose, haveDepth: Boolean) {
         val now = SystemClock.uptimeMillis(); val dt = if (lastCoverMs == 0L) 0f else ((now - lastCoverMs) / 1000f).coerceAtMost(0.2f); lastCoverMs = now
         val measure = haveDepth && coverFrame++ % 3 == 0
+        if (measure) freshWalls()
         for (an in animals) {
             if (an.found || mode != Mode.HUNT) { an.allHidden = false; an.hideFade = 0f; an.cover = 0f; continue }
             if (measure) {
-                val m = model(an); var seen = 0; var hid = 0
+                val m = model(an); var seen = 0; var hid = 0; var byWall = 0
                 val pts = ArrayList<FloatArray>(14)
                 for (x in floatArrayOf(-0.45f, 0.45f)) for (y in floatArrayOf(0.1f, an.kind.h * 0.9f)) for (z in floatArrayOf(-an.kind.w * 0.4f, an.kind.w * 0.4f)) pts.add(floatArrayOf(x, y, z, 1f))
                 for (x in floatArrayOf(-0.3f, 0f, 0.3f)) for (y in floatArrayOf(an.kind.h * 0.35f, an.kind.h * 0.65f)) pts.add(floatArrayOf(x, y, 0f, 1f))
@@ -470,8 +496,14 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                     if (abs(nx) > 1f || abs(ny) > 1f) continue
                     val enc = encAt(nx, ny); if (enc < 0) continue
                     seen++
-                    if (hidesNew(enc, dist(w[0] - eye.tx(), w[1] - eye.ty(), w[2] - eye.tz()))) hid++
+                    val far = dist(w[0] - eye.tx(), w[1] - eye.ty(), w[2] - eye.tz())
+                    if (hidesNew(enc, far)) { hid++; continue }
+                    // a wall in between hides it even where the depth is blind; an open doorway in that wall does not (sure depth goes on past it)
+                    val wall = wallBetween(eye.tx(), eye.ty(), eye.tz(), w[0], w[1], w[2]) ?: continue
+                    val open = enc and 0x8000 == 0 && (enc and 0x7FFF) / 1000f > wall + 0.4f
+                    if (wall < far - 0.15f && !open) { hid++; byWall++ }
                 }
+                if (byWall > 0) an.wallLooks++
                 if (seen >= 4) an.cover += 0.35f * (hid.toFloat() / seen - an.cover)
                 if (!an.allHidden && an.cover > 0.75f) an.allHidden = true else if (an.allHidden && an.cover < 0.55f) an.allHidden = false
             }
@@ -578,6 +610,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     /** every 6th frame, probe a 4 x 6 grid of the screen for upward surfaces 0.7-5 m away (floor, tables, shelves, sofa) */
     private fun collectSpots(frame: Frame, eye: com.google.ar.core.Pose, hunting: Boolean = false) {
         if (++scanFrame % (if (hunting) 12 else 6) != 0) return
+        if (hunting) freshWalls()
         // where this sighting is from: a scan corner (0-3), or while hunting the 1.5 m patch of floor the hunter stands on, so places
         // seen from new spots in the room get confirmed too
         val from = if (!hunting) stations.size.coerceAtMost(3) else 100 + (floor(eye.tx() / 1.5f).toInt() * 73 + floor(eye.tz() / 1.5f).toInt()).and(0xffff)
@@ -601,9 +634,34 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 continue
             }
             if (spots.size >= 400) continue
+            if (hunting && !inRoom(p.tx(), p.ty(), p.tz(), 1f)) continue   // other rooms he walks through are not part of the game
             spots.add(Spot(p, hit.trackable, kind(hit), hashSetOf(from))); if (hunting) huntNew++ else standSeen++
         }
         if (spots.size != before) ui.scanned(spots.size, confirmedCount)
+    }
+
+    /**
+     * 0.9.17 (founder Dec 29: animals "being hidden on rooms where I didn't scan"): the room = the area between the four corners he
+     * stood at, plus [margin] around it (he stands a little off the walls), and nothing on the other side of a wall. Before, any
+     * surface seen through a door, or walked past during a hunt, became a hiding place for the next round.
+     */
+    private fun inRoom(x: Float, y: Float, z: Float, margin: Float): Boolean {
+        if (stations.isEmpty()) return true   // versus: no corners
+        fun side(a: FloatArray, b: FloatArray) = (b[0] - a[0]) * (z - a[1]) - (b[1] - a[1]) * (x - a[0])
+        for (i in stations.indices) for (j in i + 1 until stations.size) for (k in j + 1 until stations.size) {
+            val s1 = side(stations[i], stations[j]); val s2 = side(stations[j], stations[k]); val s3 = side(stations[k], stations[i])
+            val flat = abs(s1 + s2 + s3) < 0.2f   // three corners almost in a line: the lines below cover them
+            if (!flat && ((s1 >= 0f && s2 >= 0f && s3 >= 0f) || (s1 <= 0f && s2 <= 0f && s3 <= 0f))) return true
+        }
+        var best = Float.MAX_VALUE; var nx = 0f; var nz = 0f
+        for (i in stations.indices) for (j in i until stations.size) {
+            val a = stations[i]; val b = stations[j]; val dx = b[0] - a[0]; val dz = b[1] - a[1]; val l2 = dx * dx + dz * dz
+            val t = if (l2 < 1e-4f) 0f else (((x - a[0]) * dx + (z - a[1]) * dz) / l2).coerceIn(0f, 1f)
+            val px = a[0] + dx * t; val pz = a[1] + dz * t; val d = dist(x - px, 0f, z - pz)
+            if (d < best) { best = d; nx = px; nz = pz }
+        }
+        if (best > margin) return false
+        return wallBetween(nx, y + 0.4f, nz, x, y + 0.4f, z) == null && wallBetween(nx, y + 1.2f, nz, x, y + 1.2f, z) == null
     }
 
     /**
@@ -642,7 +700,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             it.trackingState == TrackingState.TRACKING && it.subsumedBy == null && it.type == Plane.Type.HORIZONTAL_UPWARD_FACING } }
             .getOrNull() ?: emptyList()
         var rehomed = 0
-        val all = spots.filter { sp ->
+        val real = spots.filter { sp ->
             var pl = sp.trackable as? Plane
             while (pl?.subsumedBy != null) pl = pl.subsumedBy
             val own = pl != null && pl.trackingState != TrackingState.STOPPED && abs(pl.centerPose.ty() - sp.pose.ty()) <= 0.1f
@@ -654,6 +712,12 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             true
         }
         if (rehomed > 0) Diary.note("places: $rehomed moved onto the surface Google AR now sees under them")
+        // only the scanned room; if that gives too few places (corners tapped far from the walls), up to 2 m around it, seen in the scan itself
+        wallsAt = 0L; freshWalls()
+        var all = real.filter { inRoom(it.pose.tx(), it.pose.ty(), it.pose.tz(), 1f) }
+        val tight = all.size
+        if (all.size < count * 2) all = real.filter { sp -> sp in all || (sp.seenFrom.any { it < 4 } && inRoom(sp.pose.tx(), sp.pose.ty(), sp.pose.tz(), 2f)) }
+        Diary.note("room: corners at " + stations.joinToString { "(%.1f, %.1f)".format(it[0], it[1]) } + " · ${real.size} places real · $tight inside the room · using ${all.size} · ${walls.size} walls known")
         if (all.isEmpty()) { ui.autoHidden(0, "nospots"); return }
         // only places seen from two corners or more (real); if the room gave too few, the once-seen ones fill in
         val sure = all.filter { it.confirmed }
@@ -690,9 +754,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // itself", so a 1.6 m tapir could sit half inside a sofa or a wall. Now the floor is checked like tables: the whole body
         // on open floor Google AR measured (it stops at furniture), and every body point at least 12 cm from any wall.
         val allPlanes = (session?.getAllTrackables(Plane::class.java) ?: emptyList()).filter { it.trackingState == TrackingState.TRACKING && it.subsumedBy == null }
-        val walls = allPlanes.filter { it.type == Plane.Type.VERTICAL }
+        val uprights = allPlanes.filter { it.type == Plane.Type.VERTICAL }
         val floors = allPlanes.filter { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
-        fun nearWall(x: Float, y: Float, z: Float): Boolean = walls.any { wl ->
+        fun nearWall(x: Float, y: Float, z: Float): Boolean = uprights.any { wl ->
             val c = wl.centerPose; val n = c.yAxis
             abs((x - c.tx()) * n[0] + (y - c.ty()) * n[1] + (z - c.tz()) * n[2]) < 0.12f &&
                 wl.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(x, y, z))
@@ -906,9 +970,10 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             GLES20.glUniform1f(u("uGlow"), if (missedNow) 0.25f + 0.35f * pulse else 0f)
             GLES20.glUniform1f(u("uAlpha"), if (mode == Mode.DONE && !an.missed && animals.any { it.missed }) 0.55f else 1f)
             GLES20.glUniform3f(u("uInk"), if (missedNow) 1f else 0.05f, if (missedNow) 0.45f else 0.04f, if (missedNow) 0.08f else 0.05f)
+            // founder Dec 29: "Azulita black lines are too thick" -> 6 mm is right for a jaguar, not for a 9 cm butterfly: at most 1.8% of its length
             // a · the ink outline: the body pushed out about 6 mm and drawn from behind = one clean, even line around it
             GLES20.glCullFace(GLES20.GL_FRONT)
-            GLES20.glUniform1f(u("uOutline"), (if (missedNow) 0.012f + 0.010f * pulse else 0.006f) / an.widthM)
+            GLES20.glUniform1f(u("uOutline"), (if (missedNow) 0.012f + 0.010f * pulse else min(0.006f, 0.018f * an.widthM)) / an.widthM)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, k.verts)
             // b · the body itself
             GLES20.glCullFace(GLES20.GL_BACK); GLES20.glUniform1f(u("uOutline"), 0f)
@@ -960,14 +1025,17 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         }
         // founder test b7: after a one-second tracking slip, two pins stayed on hold for the rest of the round and those animals
         // vanished. A pin on hold for 2 s while the camera tracks again is replaced by a fresh pin at its last known spot.
+        // 0.9.17: when ALL pins go on hold at once, Google AR lost the room itself (diary Dec 29: 1 s after hiding), and its numbers may
+        // be off until it knows the room again: give it 8 s to bring the pins back by itself before pinning them anew.
+        val roomLost = animals.size > 1 && animals.none { it.anchor.trackingState == TrackingState.TRACKING }
         if (lastTrackOk) for (an in animals) {
             val st = an.anchor.trackingState
             if (st == TrackingState.TRACKING) { an.pausedSince = 0L; continue }
             if (st == TrackingState.STOPPED) continue
-            if (an.pausedSince == 0L) { an.pausedSince = now; continue }
-            if (now - an.pausedSince > 2_000) {
+            if (an.pausedSince == 0L) { an.pausedSince = now; an.waitLong = roomLost; continue }
+            if (now - an.pausedSince > (if (roomLost || an.waitLong) 8_000 else 2_000)) {
                 val fresh = runCatching { session?.createAnchor(an.anchor.pose) }.getOrNull() ?: continue
-                an.anchor.detach(); an.anchor = fresh; an.pausedSince = 0L
+                an.anchor.detach(); an.anchor = fresh; an.pausedSince = 0L; an.waitLong = false
                 Diary.note("re-pinned #${an.id} ${an.kind.label} at its last spot")
             }
         }
@@ -993,8 +1061,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                     dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz()), if (on) "on screen" else "off screen"))
                 // what the hunter could have seen of it before it was found or the time ran out
                 val pct = { n: Int -> if (an.depthLooks == 0) "no depth" else "${n * 100 / an.depthLooks}%" }
-                Diary.note("sight #${an.id} ${an.kind.label} (${if (an.missed) "MISSED" else "found"}): on screen %.1f s, %.1f s of it within 4 m, closest %.1f m · depth hid it %s (old rule), %s (0.9.10 rule) · hidden whole %.1f s".format(
-                    an.onScreenS, an.nearS, if (an.closestM > 90f) -1f else an.closestM, pct(an.hidOld), pct(an.hidNew), an.allHiddenS))
+                Diary.note("sight #${an.id} ${an.kind.label} (${if (an.missed) "MISSED" else "found"}): on screen %.1f s, %.1f s of it within 4 m, closest %.1f m · depth hid it %s (old rule), %s (0.9.17 rule) · hidden whole %.1f s · a wall helped hide it %d times".format(
+                    an.onScreenS, an.nearS, if (an.closestM > 90f) -1f else an.closestM, pct(an.hidOld), pct(an.hidNew), an.allHiddenS, an.wallLooks))
             }
         }
         lastModeSeen = mode
