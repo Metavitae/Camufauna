@@ -40,6 +40,18 @@ class RoomTest {
         assertEquals(1, back.corners.size)
     }
 
+    @Test fun placesBehindFurnitureAreKnown() {
+        fun flat(o: FloatArray, w: Float, d: Float) = Surf(o, floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 1f, 0f), floatArrayOf(0f, 0f, 1f), floatArrayOf(-w, -d, w, -d, w, d, -w, d), false)
+        val room = listOf(flat(floatArrayOf(0f, 0f, 0f), 4f, 4f), flat(floatArrayOf(0f, 0.7f, -2f), 0.6f, 0.4f))   // floor and a table
+        val eye = floatArrayOf(0f, 1.5f, 0f)
+        assertTrue(sightCut(room, eye, floatArrayOf(0f, 0.12f, -2.9f)))      // on the floor past the table
+        assertFalse(sightCut(room, eye, floatArrayOf(0f, 0.12f, -1f)))       // on the open floor
+        assertFalse(sightCut(room, eye, floatArrayOf(0f, 0.82f, -2f)))       // on top of the table
+        val l = Looks(); l.add(0f, 0f, true); l.add(2f, 0f, false)
+        assertEquals(true, l.hiddenFrom(0.3f, 0f)); assertEquals(false, l.hiddenFrom(1.8f, 0f)); assertEquals(null, l.hiddenFrom(5f, 5f)); assertEquals(0.5f, l.share(), 0.001f)
+        l.add(0.2f, 0f, false); assertEquals(false, l.hiddenFrom(0f, 0f)); assertEquals(2, l.list.size)
+    }
+
     @Test fun otherPicturesAreRefused() {
         val d = RoomFrame.apart(m1, m2); val r = m2[1] - m1[1]
         assertTrue(RoomFrame.same(d, r, again(m1), again(m2)))

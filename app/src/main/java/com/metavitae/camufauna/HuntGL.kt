@@ -110,6 +110,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         var found = 0; var missed = 0; var findSecs = 0f
         /** a remembered room: the surface it stands on, until Google AR sees that surface again */
         var surf: Surf? = null
+        /** from where it was out of sight behind something real */
+        var looks = Looks()
         /** 0 = found at once, 1 = took long or never found; null = no game yet */
         val hardness: Float? get() = if (found + missed == 0) null else (missed + min(findSecs / 90f, found.toFloat())) / (found + missed)
     }
@@ -367,9 +369,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
 
             if (forgetAsked) { forgetAsked = false; spots.clear(); stations.clear(); dropMarks(); Diary.note("room forgotten: scan spots and corners cleared") }
             watchMarks(frame, cam, ok)
-            if (mode == Mode.SCAN && ok) { collectSpots(frame, eye); cornerCheck(eye) }
+            if (mode == Mode.SCAN && ok) { collectSpots(frame, eye); if (haveDepth) noteLooks(eye); cornerCheck(eye) }
             // founder Nov 29: "every game as a new reading for places on the room" -> the hunt keeps reading it too (lighter: every 12th frame)
-            if (mode == Mode.HUNT && ok) { val t1 = System.nanoTime(); collectSpots(frame, eye, hunting = true); tRead += System.nanoTime() - t1 }
+            if (mode == Mode.HUNT && ok) { val t1 = System.nanoTime(); collectSpots(frame, eye, hunting = true); if (haveDepth) noteLooks(eye); tRead += System.nanoTime() - t1 }
             val ask = autoHideAsk
             if (ask > 0) { autoHideAsk = 0; pickSpots(ask, eye) }
 
@@ -697,7 +699,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             val pa = at(a0); val pb = at(b0)
             val room = SavedRoom(markWide[0], markWide[1], RoomFrame.apart(pa, pb), pb[1] - pa[1],
                 stations.map { f.toRoom(floatArrayOf(it[0], 0f, it[1])) },
-                spots.map { SavedSpot(f.toRoom(floatArrayOf(it.pose.tx(), it.pose.ty(), it.pose.tz())), it.kind, it.seenFrom.toList(), it.found, it.missed, it.findSecs) },
+                spots.map { SavedSpot(f.toRoom(floatArrayOf(it.pose.tx(), it.pose.ty(), it.pose.tz())), it.kind, it.seenFrom.toList(), it.found, it.missed, it.findSecs,
+                    it.looks.list.map { l -> f.toRoom(floatArrayOf(l[0], 0f, l[1])).let { q -> floatArrayOf(q[0], q[2], l[2]) } }) },
                 (live + old).sortedByDescending { it.area() }.take(60).map { it.toRoom(f) })
             val pics = markPic.map { it!! }
             Thread { try { synchronized(this) {
@@ -738,7 +741,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         stations.clear(); r.corners.forEach { c -> f.toWorld(c).let { stations.add(floatArrayOf(it[0], it[2])) } }
         spots.clear(); hiddenAt.clear()
         for (s in r.spots) { val p = f.toWorld(s.p)
-            spots.add(Spot(com.google.ar.core.Pose.makeTranslation(p[0], p[1] + dy, p[2]), null, s.kind, HashSet(s.from)).also { it.found = s.found; it.missed = s.missed; it.findSecs = s.secs }) }
+            spots.add(Spot(com.google.ar.core.Pose.makeTranslation(p[0], p[1] + dy, p[2]), null, s.kind, HashSet(s.from)).also { it.found = s.found; it.missed = s.missed; it.findSecs = s.secs
+                s.looks.forEach { l -> f.toWorld(floatArrayOf(l[0], 0f, l[1])).let { q -> it.looks.list.add(floatArrayOf(q[0], q[2], l[2])) } } }) }
         Diary.note("the saved room is back: ${spots.size} places · ${surfs.size} surfaces · marks %.2f m apart, were %.2f · heights moved %.2f m by ${steps.size} surfaces".format(RoomFrame.apart(pa, pb), r.apart, dy))
         ui.mark("room", 2)
     }
@@ -760,6 +764,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // the places, corners and surfaces move with the room too
         fun shift(p: FloatArray) = f.toWorld(was.toRoom(p))
         for (sp in spots) shift(floatArrayOf(sp.pose.tx(), sp.pose.ty(), sp.pose.tz())).let { sp.pose = com.google.ar.core.Pose.makeTranslation(it[0], it[1], it[2]) }
+        for (sp in spots) for (l in sp.looks.list) shift(floatArrayOf(l[0], 0f, l[1])).let { l[0] = it[0]; l[1] = it[2] }
         for (st in stations) shift(floatArrayOf(st[0], 0f, st[1])).let { st[0] = it[0]; st[1] = it[2] }
         remembered = remembered.map { it.toRoom(was).toWorld(f) }; wallsAt = 0L
         pinMarks(); roomFrame = f; findingRoom = false
@@ -843,6 +848,22 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     }
 
     // ------------------------------------------------------------------ solo: the app hides them
+    /** 0.9.19: which known places does something real hide from here? Only where the depth is sure; read about 5 times a second */
+    private var lookFrame = 0
+    private fun noteLooks(eye: com.google.ar.core.Pose) {
+        if (++lookFrame % 12 != 0) return
+        val q = FloatArray(4); val c = FloatArray(4)
+        for (sp in spots) {
+            q[0] = sp.pose.tx(); q[1] = sp.pose.ty() + 0.12f; q[2] = sp.pose.tz(); q[3] = 1f
+            val far = dist(q[0] - eye.tx(), q[1] - eye.ty(), q[2] - eye.tz()); if (far < 0.5f || far > 6f) continue
+            Matrix.multiplyMV(c, 0, vp, 0, q, 0); if (c[3] <= 0.05f) continue
+            val nx = c[0] / c[3]; val ny = c[1] / c[3]; if (abs(nx) > 0.9f || abs(ny) > 0.9f) continue
+            val enc = encAt(nx, ny); if (enc <= 0 || enc and 0x8000 != 0) continue
+            val real = enc / 1000f
+            if (hidesNew(enc, far)) sp.looks.add(eye.tx(), eye.tz(), true) else if (real > far - 0.08f) sp.looks.add(eye.tx(), eye.tz(), false)
+        }
+    }
+
     /** every 6th frame, probe a 4 x 6 grid of the screen for upward surfaces 0.7-5 m away (floor, tables, shelves, sofa) */
     private fun collectSpots(frame: Frame, eye: com.google.ar.core.Pose, hunting: Boolean = false) {
         if (++scanFrame % (if (hunting) 12 else 6) != 0) return
@@ -982,10 +1003,18 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // Where he stands and looks now is the start: within 1.5 m of him, or in front of him (35 deg either side) within 4 m.
         // At most 2 of 10 (1 of 5) go there, and those score lower; the cap is let go only when nothing else is left.
         val fwd = eye.zAxis.let { z -> val l = sqrt(z[0] * z[0] + z[2] * z[2]).coerceAtLeast(1e-4f); floatArrayOf(-z[0] / l, -z[2] / l) }
-        val atStart = { sp: Spot ->
+        // 0.9.19 (founder Dec 29, after a replay with five found in 5 s: "hide them behind furniture first"): is this place out of
+        // sight from where he stands now? What he saw from here counts first; if he never looked from here, the known walls,
+        // table tops and seats in between decide.
+        val blocks = livePlanes().filter { it.type != Plane.Type.HORIZONTAL_DOWNWARD_FACING }.map { surfOf(it) } + remembered
+        val eyeAt = floatArrayOf(eye.tx(), eye.ty(), eye.tz())
+        val behind: Map<Spot, Boolean> = live.associateWith { sp -> sp.looks.hiddenFrom(eyeAt[0], eyeAt[2])
+            ?: sightCut(blocks, eyeAt, floatArrayOf(sp.pose.tx(), sp.pose.ty() + 0.12f, sp.pose.tz())) }
+        val hid = { sp: Spot -> behind[sp] == true }
+        val atStart = { sp: Spot -> !hid(sp) && run {
             val dx = sp.pose.tx() - eye.tx(); val dz = sp.pose.tz() - eye.tz(); val d = sqrt(dx * dx + dz * dz)
             d < 1.5f || (d < 4f && (dx * fwd[0] + dz * fwd[1]) / d > 0.82f)
-        }
+        } }
         val startCap = max(1, count / 5)
         var strictStart = true
         val used = HashMap<Kind, Int>()
@@ -1045,7 +1074,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                     val high = if (k.lowM >= 0.3f) 1.2f * ((up(sp) - 0.8f) / 1f).coerceIn(0f, 1f) else 0f
                     high - 0.7f * sameHeight - (if (sameSurface >= 2) 2.5f * (sameSurface - 1) else 0f)
                 }
-                val score = near * (0.7f + 0.6f * Math.random().toFloat()) + (if (needRaised && !onFloor(sp)) 1.5f else 0f) + 1.2f * fitLevel - (if (start) 1.5f else 0f) + spread
+                val score = near * (0.7f + 0.6f * Math.random().toFloat()) + (if (needRaised && !onFloor(sp)) 1.5f else 0f) + 1.2f * fitLevel - (if (start) 1.5f else 0f) + spread +
+                    (if (hid(sp)) 3.5f else 0f) + 1.5f * sp.looks.share()   // behind something first, then what is hidden from most of the room
                 sp to (if (tooNear || startFull) -1e9f else score)   // penalties may go below 0: only -1e9 = ruled out
             }.filter { it.second > -1e8f }.sortedByDescending { it.second }.firstNotNullOfOrNull { (sp, _) -> fits(sp, k, len)?.let { sp to it } }
         }
@@ -1076,8 +1106,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             val an = Animal(nextId++, k, anchor, k.realM * sizeScale, blend, 9f + 6f * r, r * 9f, yaw)
             an.inRoom = roomFrame?.toRoom(floatArrayOf(sp.pose.tx(), sp.pose.ty(), sp.pose.tz())); an.settled = sp.trackable != null
             animals.add(an); hiddenAt[an.id] = sp
-            Diary.note("app hid #${an.id} ${k.label}: on ${if (onFloor(sp)) "floor" else sp.kind} · %.2f m above the floor · size %.2f m · seen from %d corners · blend %.2f".format(up(sp), an.widthM, sp.seenFrom.size, blend))
+            Diary.note("app hid #${an.id} ${k.label}: on ${if (onFloor(sp)) "floor" else sp.kind} · %.2f m above the floor · size %.2f m · seen from %d corners · blend %.2f · %s, hidden from %.0f%% of %d looks".format(up(sp), an.widthM, sp.seenFrom.size, blend, if (hid(sp)) "BEHIND something" else "in view", sp.looks.share() * 100, sp.looks.list.size))
         }
+        Diary.note("behind furniture: ${chosen.count { hid(it.first) }} of ${chosen.size} animals · ${behind.values.count { it }} of ${live.size} places were out of sight from the start")
         Diary.note("app hiding: ${animals.size} of $count asked · from ${live.size} spots · ${chosen.count { atStart(it.first) }} near or in view of the start (cap $startCap) · ${pool.count(atStart)} start places unused")
         ui.autoHidden(animals.size, if (animals.size < count) "fewspots" else "")
     }
