@@ -200,7 +200,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     @Volatile private var cornerAsked = false
     fun cornerDone() { cornerAsked = true }
     fun forgetRoom() { forgetAsked = true }
-    fun autoHide(count: Int) { autoHideAsk = count }
+    /** pickSpots clears the old animals itself, so a clear still waiting is dropped here: if both arrived in the middle of a frame,
+     *  the hiding ran first and the late clear wiped the new animals (founder Dec 30, second round: "hunt started · 0 hidden") */
+    fun autoHide(count: Int) { clearAsked = false; autoHideAsk = count }
 
     fun resume(): Boolean {
         if (session == null) {

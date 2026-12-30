@@ -337,6 +337,8 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private fun huntPhase() {
         val g = gl ?: return
         cover.visibility = View.GONE
+        // never start a hunt with nobody to find: hide them again instead
+        if (solo && g.animals.isEmpty()) { Diary.note("no animals at the start of the hunt: hiding them again"); g.mode = HuntGL.Mode.SCAN; scanPhase(); return }
         g.huntStartedAt = SystemClock.uptimeMillis()
         g.mode = HuntGL.Mode.HUNT
         huntEndsAt = g.huntStartedAt + huntMinutes * 60_000L; g.huntEndsAt = huntEndsAt
