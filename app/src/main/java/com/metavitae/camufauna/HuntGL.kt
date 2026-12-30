@@ -130,7 +130,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             Kind("caiman", "Caimán", 1.6f, 0f, 0.1f),     // yacare caiman lying flat: the floor only
             Kind("lento", "Lento", 0.39f, 0.6f, 2.5f),    // three-toed sloth sitting, about 50 cm tall (Hunyuan 2.1 painted body Dec 2: height = 1.27 x depth): up high, never the floor
             Kind("azulita", "Azulita", 0.095f, 0.3f, 2.5f), // blue morpho resting, wings half open, about 11 cm tall as before: tiny, never the floor (Hunyuan 2.1 painted body Dec 27)
-            Kind("cuernos", "Cuernos", 0.16f, 0.4f, 2.5f)) // Hercules beetle male, 16 cm with its horn (real ones reach 18): tables, shelves and bar tops, never the floor (Hunyuan 2.1 painted body Dec 29)
+            Kind("cuernos", "Cuernos", 0.16f, 0.4f, 2.5f),  // Hercules beetle male, 16 cm with its horn (real ones reach 18): tables, shelves and bar tops, never the floor (Hunyuan 2.1 painted body Dec 29)
+            Kind("ajolote", "Ajolote", 0.25f, 0f, 1.2f))   // axolotl, 25 cm nose to tail: the floor up to table height, it does not climb (Hunyuan 2.1 painted body Dec 30)
         const val SQUARE = 0.92f     // the mark photo square, as a share of the screen width
         const val MAX_ANIMALS = 10   // founder Nov 28: "Why do we need to use only 5 animals?" -> up to 10, lighter bodies
     }
