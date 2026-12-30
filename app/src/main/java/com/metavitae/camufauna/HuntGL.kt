@@ -65,6 +65,13 @@ class Animal(val id: Int, val kind: Kind, @Volatile var anchor: Anchor, @Volatil
     var inRoom: FloatArray? = null; var settled = true
     // what the hunter could see of it (founder test 0.9.6: "I walked around these places a couple of times and never saw them")
     var onScreenS = 0f; var nearS = 0f; var closestM = 99f
+    /** the longest it ever was on screen, in pixels, with its middle in the picture (founder Dec 30: "on screen 19 s" said nothing about being visible) */
+    var biggestPx = 0f
+    /**
+     * 0.9.21 (founder Dec 30: "I never saw neither azulita. They truly never showed up"): the smallest animals borrow less of the room's
+     * colour: 40% of the level's blend at 8 cm or less, all of it from 20 cm up. "Lines only" stays as the player chose it.
+     */
+    val blendNow get() = if (blend >= 0.85f) blend else blend * (0.4f + 0.6f * ((widthM - 0.08f) / 0.12f).coerceIn(0f, 1f))
     var depthLooks = 0; var hidOld = 0; var hidNew = 0
     /** 0.9.12: how much of it real things cover now (0..1, smoothed); almost all covered = it hides completely (no slivers) */
     var cover = 0f; var allHidden = false; var hideFade = 0f; var allHiddenS = 0f; var wallLooks = 0
@@ -548,6 +555,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             if (bodySeen) {
                 val dist0 = dist(p.tx() - eye.tx(), p.ty() + an.widthM * an.kind.h * 0.3f - eye.ty(), p.tz() - eye.tz())
                 an.onScreenS += dt; if (dist0 < 4f) an.nearS += dt; an.closestM = min(an.closestM, dist0)
+                val mid = FloatArray(4); Matrix.multiplyMV(mid, 0, vp, 0, floatArrayOf(p.tx(), p.ty() + an.widthM * an.kind.h * 0.5f, p.tz(), 1f), 0)
+                if (mid[3] > 0.05f && abs(mid[0] / mid[3]) <= 1f && abs(mid[1] / mid[3]) <= 1f) an.biggestPx = max(an.biggestPx, an.widthM * proj[5] * h / 2f / mid[3])
             }
             for (k in floatArrayOf(0.3f, 0.6f)) {
                 val wx = p.tx(); val wy = p.ty() + an.widthM * an.kind.h * k; val wz = p.tz()
@@ -1124,7 +1133,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // founder test 0.9.7 (Trasto and Tapón in view 27 s and 38 s from 3.3 m, never spotted) + his Nov 27 idea "hunters need
         // things to follow": in the last minute every hidden one turns its head a little and hops, every 4.5-7.5 s
         val tw = twitch(an)
-        if (tw > 0f) Matrix.translateM(modelM, 0, 0f, an.widthM * 0.05f * tw, 0f)
+        if (tw > 0f) Matrix.translateM(modelM, 0, 0f, max(an.widthM * 0.05f, 0.02f) * tw, 0f)   // at least 2 cm: Azulita's hop was 4 mm
         Matrix.rotateM(modelM, 0, an.yawDeg + 12f * tw * (if (an.id % 2 == 0) 1f else -1f), 0f, 1f, 0f); Matrix.scaleM(modelM, 0, an.widthM, an.widthM, an.widthM)
         return modelM
     }
@@ -1177,7 +1186,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         for (an in live) {
             GLES20.glUniformMatrix4fv(su("uModel"), 1, false, model(an), 0)
             GLES20.glUniform1f(su("uShW"), an.kind.w / 2 * 1.1f)
-            GLES20.glUniform1f(su("uDark"), 0.42f * (1f - (if (an.found) 0f else an.blend) * 0.7f) * (1f - an.hideFade))
+            GLES20.glUniform1f(su("uDark"), 0.42f * (1f - (if (an.found) 0f else an.blendNow) * 0.7f) * (1f - an.hideFade))
             GLES20.glUniform1f(su("uDepthOn"), if (haveDepth && mode != Mode.DONE && !an.found) 1f else 0f)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }
@@ -1230,7 +1239,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             if (cc[3] > 0.01f) GLES20.glUniform2f(u("uCtr"), (cc[0] / cc[3]).coerceIn(-1f, 1f), (cc[1] / cc[3]).coerceIn(-1f, 1f))
             else GLES20.glUniform2f(u("uCtr"), 0f, 0f)
             // found animals show in full colour; hiding shows what the hunter will get
-            GLES20.glUniform1f(u("uBlend"), if (an.found) 0f else an.blend)
+            GLES20.glUniform1f(u("uBlend"), if (an.found) 0f else an.blendNow)
+            // the eye-shine reaches at least 1 cm in the room (it shrank with the body: 2 mm on Azulita, about 4 pixels from 1 m)
+            val eyeR = max(0.0245f, (0.010f / an.widthM).coerceAtMost(0.2f)); GLES20.glUniform1f(u("uEyeR2"), eyeR * eyeR)
             // founder test 0.9.5: "why do figures disappear when already found?" -> they were still hidden behind whatever Google
             // AR's depth put in front of them (noisy past ~2 m). Once found, an animal always shows.
             GLES20.glUniform1f(u("uDepthOn"), if (depthOn && !an.found) 1f else 0f)
@@ -1341,8 +1352,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                     dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz()), if (on) "on screen" else "off screen"))
                 // what the hunter could have seen of it before it was found or the time ran out
                 val pct = { n: Int -> if (an.depthLooks == 0) "no depth" else "${n * 100 / an.depthLooks}%" }
-                Diary.note("sight #${an.id} ${an.kind.label} (${if (an.missed) "MISSED" else "found"}): on screen %.1f s, %.1f s of it within 4 m, closest %.1f m · depth hid it %s (old rule), %s (0.9.17 rule) · hidden whole %.1f s · a wall helped hide it %d times".format(
-                    an.onScreenS, an.nearS, if (an.closestM > 90f) -1f else an.closestM, pct(an.hidOld), pct(an.hidNew), an.allHiddenS, an.wallLooks))
+                Diary.note("sight #${an.id} ${an.kind.label} (${if (an.missed) "MISSED" else "found"}): on screen %.1f s, %.1f s of it within 4 m, closest %.1f m · depth hid it %s (old rule), %s (0.9.17 rule) · hidden whole %.1f s · a wall helped hide it %d times · biggest %.0f px long · room colour %.0f%%".format(
+                    an.onScreenS, an.nearS, if (an.closestM > 90f) -1f else an.closestM, pct(an.hidOld), pct(an.hidNew), an.allHiddenS, an.wallLooks, an.biggestPx, (an.blendNow * 1.15f).coerceAtMost(1f) * 100f))
             }
         }
         lastModeSeen = mode

@@ -12,7 +12,7 @@ uniform vec2 uCtr;     // the animal's middle on screen (-1..1): the room's brig
 uniform float uPainted;   // 1 = it brings its own paint (vUv), 0 = painted from its sheet's three views
 // the sheet's three views (0..1 boxes: x0 y0 x1 y1) and the body's height and width (its length is 1)
 uniform vec4 uSide; uniform vec4 uFront; uniform vec4 uBack; uniform float uH; uniform float uW;
-uniform vec3 uEyeA; uniform vec3 uEyeB;
+uniform vec3 uEyeA; uniform vec3 uEyeB; uniform float uEyeR2;   // eye-shine reach, squared, in body lengths
 vec2 camUv(vec2 ndc){ vec2 s = ndc * 0.5 + 0.5; return mix(mix(uC0, uC1, s.x), mix(uC2, uC3, s.x), s.y); }
 vec2 inBox(vec4 b, float u, float v){ return vec2(mix(b.x, b.z, clamp(u, 0.0, 1.0)), mix(b.y, b.w, clamp(v, 0.0, 1.0))); }
 void main(){
@@ -71,7 +71,7 @@ void main(){
   float outA = max(fade, ink);
   // the tell: eye-shine
   vec3 ea = vP - uEyeA; vec3 eb = vP - uEyeB;
-  float sh = uShine * (exp(-dot(ea, ea) / 0.0006) + exp(-dot(eb, eb) / 0.0006));
+  float sh = uShine * (exp(-dot(ea, ea) / uEyeR2) + exp(-dot(eb, eb) / uEyeR2));
   rgb += vec3(1.0, 0.85, 0.45) * sh * 1.6;
   rgb = mix(rgb, vec3(1.0, 0.62, 0.2), uGlow);
   outA = max(outA, min(1.0, sh));
