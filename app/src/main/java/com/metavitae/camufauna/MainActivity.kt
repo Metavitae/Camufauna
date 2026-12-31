@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity(), HuntGL.Ui {
     private val prefs by lazy { getSharedPreferences("lab", MODE_PRIVATE) }
     private val tone by lazy { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull() }
 
-    /** sizes are a share of each animal's real size (HuntGL.KINDS: Sombra sitting 0.8 m, Tapón 2 m); 1 = real */
+    /** sizes are a share of each animal's real size (HuntGL.KINDS: Sombra sitting 1.3 m with her tail, Tapón 2 m); 1 = real */
     private val REAL = 1f
     private var huntMinutes = 3
     private var huntEndsAt = 0L
