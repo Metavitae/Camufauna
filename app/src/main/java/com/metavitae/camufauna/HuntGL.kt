@@ -474,7 +474,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             dir.listFiles()?.sortedBy { it.name }?.dropLast(80)?.forEach { it.delete() }
             val name = java.text.SimpleDateFormat("yyyyMMdd-HHmmss-SSS", java.util.Locale.US).format(java.util.Date()) + "-$id${if (p.end) "-end" else ""}.jpg"
             File(dir, name).outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }; bmp.recycle()
-            Diary.note("PROOF #$id $label${if (p.end) " (after the end)" else ""}: %.2f m away · $changed of $all pixels drawn at her place · ${p.say} · $name".format(p.far))
+            Diary.note("PROOF #$id $label${if (p.end) " (after the end)" else ""}: ${"%.2f".format(p.far)} m away · $changed of $all pixels drawn at her place · ${p.say} · $name")
         }.onFailure { Diary.note("proof picture failed: ${it.javaClass.simpleName} ${it.message}") } }
     }
 
