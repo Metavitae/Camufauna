@@ -41,7 +41,8 @@ import kotlin.math.sqrt
 /** One kind of animal in the cast: its 3D body, its sheet (paint) and its numbers, from assets/animals/<name>.* (art/glb_to_mesh.py). */
 /** [lowM]..[highM] = how high above the floor it goes, like in nature (founder Nov 29: "they go as far high as they do in nature";
  *  tapirs and caimans on the floor, jaguars anywhere, the ones that fly or climb never on the floor) */
-class Kind(val name: String, val label: String, val realM: Float, val lowM: Float, val highM: Float) {
+class Kind(val name: String, val label: String, val realM: Float, val lowM: Float, val highM: Float,
+           /** how far above its surface it flies (0 = it stands on it) */ val hoverM: Float = 0f) {
     val floorOnly get() = highM < 0.2f
     var body: FloatBuffer? = null; var verts = 0; var tex = 0
     /** the body kept in graphics memory (sent once, not every frame: founder test 0.9.4 still 13 fps) */
@@ -57,6 +58,11 @@ class Kind(val name: String, val label: String, val realM: Float, val lowM: Floa
 /** A hidden animal: a 3D body pinned to the room at its feet, turned to [yawDeg] (it stays put: walk around it). widthM = its length in metres. */
 class Animal(val id: Int, val kind: Kind, @Volatile var anchor: Anchor, @Volatile var widthM: Float, val blend: Float, val period: Float, val phase: Float, var yawDeg: Float) {
     @Volatile var found = false
+    /** a flier's height above its pin right now: it hangs in the air and bobs about 1.5 cm (founder Jan 1: "I like Zum, make it hover"); 0 = it stands */
+    val lift: Float get() = if (kind.hoverM <= 0f) 0f else {
+        val t = (SystemClock.uptimeMillis() % 25_200L) / 1000f * 2f * Math.PI.toFloat()
+        kind.hoverM + 0.012f * sin(t / 1.8f + phase) + 0.004f * sin(t / 0.7f)
+    }
     /** the round ended and nobody found it: the reveal makes it stand out (founder test 0.9.5) */
     @Volatile var missed = false
     /** when its pin went on hold (0 = tracking) */
@@ -140,7 +146,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             Kind("lento", "Lento", 0.39f, 0.6f, 2.5f),    // three-toed sloth sitting, about 50 cm tall (Hunyuan 2.1 painted body Dec 2: height = 1.27 x depth): up high, never the floor
             Kind("azulita", "Azulita", 0.095f, 0.3f, 2.5f), // blue morpho resting, wings half open, about 11 cm tall as before: tiny, never the floor (Hunyuan 2.1 painted body Dec 27)
             Kind("cuernos", "Cuernos", 0.16f, 0.4f, 2.5f),  // Hercules beetle male, 16 cm with its horn (real ones reach 18): tables, shelves and bar tops, never the floor (Hunyuan 2.1 painted body Dec 29)
-            Kind("ajolote", "Ajolote", 0.25f, 0f, 1.2f))   // axolotl, 25 cm nose to tail: the floor up to table height, it does not climb (Hunyuan 2.1 painted body Dec 30)
+            Kind("ajolote", "Ajolote", 0.25f, 0f, 1.2f),  // axolotl, 25 cm nose to tail: the floor up to table height, it does not climb (Hunyuan 2.1 painted body Dec 30)
+            Kind("zum", "Zum", 0.11f, 0.4f, 2.0f, hoverM = 0.15f))   // rufous-tailed hummingbird, real size (11 cm beak tip to wing tip), hovering 15 cm above tables and shelves (Hunyuan 2.1 painted body Jan 1)
         private const val PROOF_KEY = "azulita"   // whose real pictures are kept (0.9.23)
         const val SQUARE = 0.92f     // the mark photo square, as a share of the screen width
         const val MAX_ANIMALS = 10   // founder Nov 28: "Why do we need to use only 5 animals?" -> up to 10, lighter bodies
@@ -417,7 +424,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         for (an in animals) {
             if (an.kind.name != PROOF_KEY || an.found || (end && !an.missed)) continue
             if (now - an.proofAt < 1500L || (if (end) an.proofsEnd >= 3 else an.proofs >= 25)) continue
-            val p = an.anchor.pose; val midY = p.ty() + an.widthM * an.kind.h * 0.5f
+            val p = an.anchor.pose; val midY = p.ty() + an.lift + an.widthM * an.kind.h * 0.5f
             val mid = toScreen(floatArrayOf(p.tx(), midY, p.tz())) ?: continue
             if (mid[0] < w * 0.05f || mid[0] > w * 0.95f || mid[1] < h * 0.05f || mid[1] > h * 0.95f) continue
             val far = dist(p.tx() - eye.tx(), midY - eye.ty(), p.tz() - eye.tz())
@@ -629,13 +636,13 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             val bodySeen = corners(an).any { c -> val q = FloatArray(4); Matrix.multiplyMV(q, 0, vp, 0, c, 0)
                 q[3] > 0.05f && abs(q[0] / q[3]) <= 1f && abs(q[1] / q[3]) <= 1f }
             if (bodySeen) {
-                val dist0 = dist(p.tx() - eye.tx(), p.ty() + an.widthM * an.kind.h * 0.3f - eye.ty(), p.tz() - eye.tz())
+                val dist0 = dist(p.tx() - eye.tx(), p.ty() + an.lift + an.widthM * an.kind.h * 0.3f - eye.ty(), p.tz() - eye.tz())
                 an.onScreenS += dt; if (dist0 < 4f) an.nearS += dt; an.closestM = min(an.closestM, dist0)
-                val mid = FloatArray(4); Matrix.multiplyMV(mid, 0, vp, 0, floatArrayOf(p.tx(), p.ty() + an.widthM * an.kind.h * 0.5f, p.tz(), 1f), 0)
+                val mid = FloatArray(4); Matrix.multiplyMV(mid, 0, vp, 0, floatArrayOf(p.tx(), p.ty() + an.lift + an.widthM * an.kind.h * 0.5f, p.tz(), 1f), 0)
                 if (mid[3] > 0.05f && abs(mid[0] / mid[3]) <= 1f && abs(mid[1] / mid[3]) <= 1f) an.biggestPx = max(an.biggestPx, an.widthM * proj[5] * h / 2f / mid[3])
             }
             for (k in floatArrayOf(0.3f, 0.6f)) {
-                val wx = p.tx(); val wy = p.ty() + an.widthM * an.kind.h * k; val wz = p.tz()
+                val wx = p.tx(); val wy = p.ty() + an.lift + an.widthM * an.kind.h * k; val wz = p.tz()
                 val v = floatArrayOf(wx, wy, wz, 1f); val c = FloatArray(4); Matrix.multiplyMV(c, 0, vp, 0, v, 0)
                 if (c[3] <= 0.05f) continue
                 val nx = c[0] / c[3]; val ny = c[1] / c[3]
@@ -1134,7 +1141,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
                 val ok = pts.all { (x, z) ->
                     val wx = sp.pose.tx() + x * c + z * sn; val wz = sp.pose.tz() - x * sn + z * c
                     under.any { it.has(wx, it.o[1], wz) } &&
-                        !nearWall(wx, y0 + 0.1f, wz) && !nearWall(wx, y0 + len * k.h * 0.6f, wz)
+                        !nearWall(wx, y0 + 0.1f, wz) && !nearWall(wx, y0 + k.hoverM + len * k.h * 0.6f, wz)
                 }
                 if (ok) return yaw
             }
@@ -1207,7 +1214,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     /** her body's model matrix: at the anchor's spot, turned to her yaw, scaled to her length (stays level even on a tilted surface) */
     private fun model(an: Animal): FloatArray {
         val p = an.anchor.pose
-        Matrix.setIdentityM(modelM, 0); Matrix.translateM(modelM, 0, p.tx(), p.ty(), p.tz())
+        Matrix.setIdentityM(modelM, 0); Matrix.translateM(modelM, 0, p.tx(), p.ty() + an.lift, p.tz())
         // founder test 0.9.7 (Trasto and Tapón in view 27 s and 38 s from 3.3 m, never spotted) + his Nov 27 idea "hunters need
         // things to follow": in the last minute every hidden one turns its head a little and hops, every 4.5-7.5 s
         val tw = twitch(an)
@@ -1262,7 +1269,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         val sq = GLES20.glGetAttribLocation(shadowProg, "q")
         quad.position(0); GLES20.glVertexAttribPointer(sq, 2, GLES20.GL_FLOAT, false, 0, quad); GLES20.glEnableVertexAttribArray(sq)
         for (an in live) {
-            GLES20.glUniformMatrix4fv(su("uModel"), 1, false, model(an), 0)
+            val sm = model(an); if (an.kind.hoverM > 0f) sm[13] -= an.lift   // a flier's shadow stays down on the surface
+            GLES20.glUniformMatrix4fv(su("uModel"), 1, false, sm, 0)
             GLES20.glUniform1f(su("uShW"), an.kind.w / 2 * 1.1f)
             GLES20.glUniform1f(su("uDark"), 0.42f * (1f - (if (an.found) 0f else an.blendNow) * 0.7f) * (1f - an.hideFade))
             GLES20.glUniform1f(su("uDepthOn"), if (haveDepth && mode != Mode.DONE && !an.found) 1f else 0f)
@@ -1312,7 +1320,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
           for (an in group) {
             GLES20.glUniformMatrix4fv(u("uModel"), 1, false, model(an), 0)
             // where its middle is on screen: the light it takes is the room's right there
-            val ap0 = an.anchor.pose; val cv = floatArrayOf(ap0.tx(), ap0.ty() + an.widthM * k.h * 0.5f, ap0.tz(), 1f); val cc = FloatArray(4)
+            val ap0 = an.anchor.pose; val cv = floatArrayOf(ap0.tx(), ap0.ty() + an.lift + an.widthM * k.h * 0.5f, ap0.tz(), 1f); val cc = FloatArray(4)
             Matrix.multiplyMV(cc, 0, vp, 0, cv, 0)
             if (cc[3] > 0.01f) GLES20.glUniform2f(u("uCtr"), (cc[0] / cc[3]).coerceIn(-1f, 1f), (cc[1] / cc[3]).coerceIn(-1f, 1f))
             else GLES20.glUniform2f(u("uCtr"), 0f, 0f)
@@ -1424,7 +1432,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             saveRoom("after the hunt")
             for (an in animals) {
                 val p = an.anchor.pose
-                val sp = toScreen(floatArrayOf(p.tx(), p.ty() + an.widthM * an.kind.h / 2, p.tz()))
+                val sp = toScreen(floatArrayOf(p.tx(), p.ty() + an.lift + an.widthM * an.kind.h / 2, p.tz()))
                 val on = sp != null && sp[0] in 0f..w.toFloat() && sp[1] in 0f..h.toFloat()
                 Diary.note("end #${an.id} ${an.kind.label}: pin ${an.anchor.trackingState} · %.1f m away · %s".format(
                     dist(p.tx() - eye.tx(), p.ty() - eye.ty(), p.tz() - eye.tz()), if (on) "on screen" else "off screen"))
