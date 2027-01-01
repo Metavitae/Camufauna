@@ -6,6 +6,7 @@ uniform vec2 uC0; uniform vec2 uC1; uniform vec2 uC2; uniform vec2 uC3;
 uniform float uVisMul;  // 0.9.12: 0 = real things cover it almost completely, so it hides whole (no shimmering slivers)
 uniform float uBlend; uniform float uDepthOn; uniform float uShine; uniform float uAlpha; uniform float uOutline;
 uniform float uGlow;  // the reveal: a pulsing warm glow on the ones nobody found
+uniform float uFlash; // the blue of her wings lights up while she flutters (0 = as painted)
 uniform vec3 uInk;    // the outline's colour (dark ink; orange on the ones nobody found)
 uniform vec3 uLight;   // the room light's colour tint only (brightness comes from uCtr)
 uniform vec2 uCtr;     // the animal's middle on screen (-1..1): the room's brightness right around it
@@ -67,6 +68,7 @@ void main(){
   // "lines only" (hardest): the body fades away, the drawing's own dark lines and the outline stay
   float fade = uBlend < 0.85 ? 1.0 : max(0.0, 1.0 - (uBlend - 0.85) / 0.15);
   float ink = (1.0 - smoothstep(0.08, 0.16, lum)) * (1.0 - fade);
+  fill += vec3(0.05, 0.35, 0.75) * uFlash * smoothstep(0.03, 0.25, own.b - own.r);
   vec3 rgb = mix(fill, vec3(0.05, 0.04, 0.05), ink);
   float outA = max(fade, ink);
   // the tell: eye-shine

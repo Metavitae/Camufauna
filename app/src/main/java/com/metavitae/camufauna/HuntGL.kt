@@ -42,7 +42,9 @@ import kotlin.math.sqrt
 /** [lowM]..[highM] = how high above the floor it goes, like in nature (founder Nov 29: "they go as far high as they do in nature";
  *  tapirs and caimans on the floor, jaguars anywhere, the ones that fly or climb never on the floor) */
 class Kind(val name: String, val label: String, val realM: Float, val lowM: Float, val highM: Float,
-           /** how far above its surface it flies (0 = it stands on it) */ val hoverM: Float = 0f) {
+           /** how far above its surface it flies (0 = it stands on it) */ val hoverM: Float = 0f,
+           /** the little ones (founder Jan 1, real pictures: 4 mm on the glass): keep their own colour, stand only where a surface is seen under them now */
+           val little: Boolean = false) {
     val floorOnly get() = highM < 0.2f
     var body: FloatBuffer? = null; var verts = 0; var tex = 0
     /** the body kept in graphics memory (sent once, not every frame: founder test 0.9.4 still 13 fps) */
@@ -77,7 +79,7 @@ class Animal(val id: Int, val kind: Kind, @Volatile var anchor: Anchor, @Volatil
      * 0.9.21 (founder Dec 30: "I never saw neither azulita. They truly never showed up"): the smallest animals borrow less of the room's
      * colour: 40% of the level's blend at 8 cm or less, all of it from 20 cm up. "Lines only" stays as the player chose it.
      */
-    val blendNow get() = if (blend >= 0.85f) blend else blend * (0.4f + 0.6f * ((widthM - 0.08f) / 0.12f).coerceIn(0f, 1f))
+    val blendNow get() = if (blend >= 0.85f) blend else if (kind.little) blend * 0.4f else blend * (0.4f + 0.6f * ((widthM - 0.08f) / 0.12f).coerceIn(0f, 1f))
     var depthLooks = 0; var hidOld = 0; var hidNew = 0
     /** 0.9.23: the real pictures kept of it this round (see [proofOf]) */
     var proofs = 0; var proofNear = 99f; var proofAt = 0L; var proofsEnd = 0
@@ -125,6 +127,8 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         var found = 0; var missed = 0; var findSecs = 0f
         /** a remembered room: the surface it stands on, until Google AR sees that surface again */
         var surf: Surf? = null
+        /** Google AR sees a surface right under it now (not only one at its height) */
+        var solid = false
         /** from where it was out of sight behind something real */
         var looks = Looks()
         /** 0 = found at once, 1 = took long or never found; null = no game yet */
@@ -144,10 +148,10 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             // Nov 29 evening, new Leonardo sheets (founder: "we still have Leonardo for the missing"), painted by art/bake_paint.py
             Kind("caiman", "Caimán", 1.6f, 0f, 0.1f),     // yacare caiman lying flat: the floor only
             Kind("lento", "Lento", 0.39f, 0.6f, 2.5f),    // three-toed sloth sitting, about 50 cm tall (Hunyuan 2.1 painted body Dec 2: height = 1.27 x depth): up high, never the floor
-            Kind("azulita", "Azulita", 0.095f, 0.3f, 2.5f), // blue morpho resting, wings half open, about 11 cm tall as before: tiny, never the floor (Hunyuan 2.1 painted body Dec 27)
+            Kind("azulita", "Azulita", 0.2f, 0.3f, 2.5f, little = true), // blue morpho resting, wings half open; twice life size since Jan 1 (16 cm in the usual 80% game) and she flutters: never the floor (Hunyuan 2.1 painted body Dec 27)
             Kind("cuernos", "Cuernos", 0.16f, 0.4f, 2.5f),  // Hercules beetle male, 16 cm with its horn (real ones reach 18): tables, shelves and bar tops, never the floor (Hunyuan 2.1 painted body Dec 29)
             Kind("ajolote", "Ajolote", 0.25f, 0f, 1.2f),  // axolotl, 25 cm nose to tail: the floor up to table height, it does not climb (Hunyuan 2.1 painted body Dec 30)
-            Kind("zum", "Zum", 0.11f, 0.4f, 2.0f, hoverM = 0.15f))   // rufous-tailed hummingbird, real size (11 cm beak tip to wing tip), hovering 15 cm above tables and shelves (Hunyuan 2.1 painted body Jan 1)
+            Kind("zum", "Zum", 0.2f, 0.4f, 2.0f, hoverM = 0.15f, little = true))   // rufous-tailed hummingbird, bigger than life like Azulita (16 cm in the usual 80% game), hovering 15 cm above tables and shelves (Hunyuan 2.1 painted body Jan 1)
         private const val PROOF_KEY = "azulita"   // whose real pictures are kept (0.9.23)
         const val SQUARE = 0.92f     // the mark photo square, as a share of the screen width
         const val MAX_ANIMALS = 10   // founder Nov 28: "Why do we need to use only 5 animals?" -> up to 10, lighter bodies
@@ -1067,6 +1071,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             sp.pose = com.google.ar.core.Pose.makeTranslation(sp.pose.tx(), home.centerPose.ty(), sp.pose.tz()); sp.trackable = home
             true
         }
+        for (sp in real) sp.solid = livePlanes.any { lp -> lp.trackingState == TrackingState.TRACKING && abs(lp.centerPose.ty() - sp.pose.ty()) <= 0.05f &&
+            lp.isPoseInPolygon(com.google.ar.core.Pose.makeTranslation(sp.pose.tx(), lp.centerPose.ty(), sp.pose.tz())) }
+        Diary.note("places: ${real.count { it.solid }} of ${real.size} have a surface seen right under them now")
         if (fromMemory > 0) Diary.note("places: $fromMemory stand on surfaces remembered from the last game")
         if (rehomed > 0) Diary.note("places: $rehomed moved onto the surface Google AR now sees under them")
         // only the scanned room; if that gives too few places (corners tapped far from the walls), up to 2 m around it, seen in the scan itself
@@ -1150,7 +1157,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         fun bestSpot(k: Kind): Pair<Spot, Float>? {   // the place and the turn its body fits at
             val len = k.realM * sizeScale
             // its own heights, like in nature: tapirs on the floor, birds never on it
-            val mine = pool.filter { sp -> if (k.floorOnly) onFloor(sp) else up(sp) <= k.highM && (k.lowM <= 0f || (!onFloor(sp) && up(sp) >= k.lowM)) }
+            val mine = pool.filter { sp -> if (k.little && !sp.solid) false else if (k.floorOnly) onFloor(sp) else up(sp) <= k.highM && (k.lowM <= 0f || (!onFloor(sp) && up(sp) >= k.lowM)) }
             val needRaised = k.lowM <= 0f && !k.floorOnly && chosen.count { !onFloor(it.first) } < count / 2 && mine.any { !onFloor(it) }
             return mine.map { sp ->
                 // far enough from the others: at least 1 m (0.6 m when more than 5 share the room), or 40% of the two animals' lengths together
@@ -1319,6 +1326,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             GLES20.glUniform3f(u("uEyeA"), k.eyeA[0], k.eyeA[1], k.eyeA[2]); GLES20.glUniform3f(u("uEyeB"), k.eyeB[0], k.eyeB[1], k.eyeB[2])
           for (an in group) {
             GLES20.glUniformMatrix4fv(u("uModel"), 1, false, model(an), 0)
+            val beat = flutter(an); GLES20.glUniform1f(u("uFlap"), 0.9f * beat); GLES20.glUniform1f(u("uFlash"), beat)
             // where its middle is on screen: the light it takes is the room's right there
             val ap0 = an.anchor.pose; val cv = floatArrayOf(ap0.tx(), ap0.ty() + an.lift + an.widthM * k.h * 0.5f, ap0.tz(), 1f); val cc = FloatArray(4)
             Matrix.multiplyMV(cc, 0, vp, 0, cv, 0)
@@ -1360,6 +1368,14 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
     private fun tell(t: Float, an: Animal): Float {
         val x = ((t + an.phase) % an.period)
         return max(twitch(an), if (x < 0.7f) (1f - abs(x / 0.35f - 1f)).coerceIn(0f, 1f) else 0f)
+    }
+
+    /** Azulita opens and closes her wings (founder Jan 1 picked "both": flutter + bigger): three beats in 1.5 s, every 4 s; 0 = as painted, 1 = wide open */
+    private fun flutter(an: Animal): Float {
+        if (an.kind.name != "azulita") return 0f
+        val x = (SystemClock.uptimeMillis() % 4_000_000L) / 1000f + an.phase
+        val y = x % 4f
+        return if (y < 1.5f) sin(y / 0.5f * Math.PI.toFloat()).let { it * it } else 0f
     }
 
     /** the last-minute move: 0..1 for 0.6 s, every half of its tell period, only while hunted and not found */
