@@ -73,6 +73,8 @@ class Animal(val id: Int, val kind: Kind, @Volatile var anchor: Anchor, @Volatil
      */
     val blendNow get() = if (blend >= 0.85f) blend else blend * (0.4f + 0.6f * ((widthM - 0.08f) / 0.12f).coerceIn(0f, 1f))
     var depthLooks = 0; var hidOld = 0; var hidNew = 0
+    /** 0.9.23: the real pictures kept of it this round (see [proofOf]) */
+    var proofs = 0; var proofNear = 99f; var proofAt = 0L; var proofsEnd = 0
     /** 0.9.12: how much of it real things cover now (0..1, smoothed); almost all covered = it hides completely (no slivers) */
     var cover = 0f; var allHidden = false; var hideFade = 0f; var allHiddenS = 0f; var wallLooks = 0
 }
@@ -139,6 +141,7 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             Kind("azulita", "Azulita", 0.095f, 0.3f, 2.5f), // blue morpho resting, wings half open, about 11 cm tall as before: tiny, never the floor (Hunyuan 2.1 painted body Dec 27)
             Kind("cuernos", "Cuernos", 0.16f, 0.4f, 2.5f),  // Hercules beetle male, 16 cm with its horn (real ones reach 18): tables, shelves and bar tops, never the floor (Hunyuan 2.1 painted body Dec 29)
             Kind("ajolote", "Ajolote", 0.25f, 0f, 1.2f))   // axolotl, 25 cm nose to tail: the floor up to table height, it does not climb (Hunyuan 2.1 painted body Dec 30)
+        private const val PROOF_KEY = "azulita"   // whose real pictures are kept (0.9.23)
         const val SQUARE = 0.92f     // the mark photo square, as a share of the screen width
         const val MAX_ANIMALS = 10   // founder Nov 28: "Why do we need to use only 5 animals?" -> up to 10, lighter bodies
     }
@@ -385,7 +388,10 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
             val ask = autoHideAsk
             if (ask > 0) { autoHideAsk = 0; pickSpots(ask, eye) }
 
+            val proof = if (ok && !findingRoom) proofOf(eye) else null
+            val bare = proof?.let { grab(it.top) }
             val t2 = System.nanoTime(); drawAnimals(eye, haveDepth); tDraw += System.nanoTime() - t2
+            if (proof != null && bare != null) keepProof(proof, bare, grab(proof.top))
             if (mode == Mode.HUNT && ok && !findingRoom) { if (sightFrame % 6 == 0) sightCheck(eye, haveDepth); sightFrame++ } else lastSightMs = 0L
             if (ok && !findingRoom) coverCheck(eye, haveDepth) else lastCoverMs = 0L
             if ((mode == Mode.HUNT || mode == Mode.DONE) && ok && !findingRoom) hintCheck()
@@ -393,6 +399,76 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         } catch (e: Exception) {
             Diary.note("frame error: ${e.javaClass.simpleName} ${e.message}")
         }
+    }
+
+    // ------------------------------------------------------------------ the proof pictures (0.9.23)
+    // Founder Jan 1, after three Azulitas in the open that were never in sight: "It's about being drawn... I'm almost sure". The diary
+    // only works out where she should be. So while she is hunted and in the picture, the same camera frame is kept twice, before and
+    // after the animals are drawn, and the pixels that changed where she stands are counted. Nothing about her changes.
+    // The pictures stay on the phone: files/proof/
+    private class Proof(val an: Animal, val top: Int, val box: IntArray, val far: Float, val say: String, val end: Boolean)
+    private val proofPen = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val proofH get() = min(w, h)
+
+    private fun proofOf(eye: com.google.ar.core.Pose): Proof? {
+        val end = mode == Mode.DONE
+        if (mode != Mode.HUNT && !end) return null
+        val now = SystemClock.uptimeMillis()
+        for (an in animals) {
+            if (an.kind.name != PROOF_KEY || an.found || (end && !an.missed)) continue
+            if (now - an.proofAt < 1500L || (if (end) an.proofsEnd >= 3 else an.proofs >= 25)) continue
+            val p = an.anchor.pose; val midY = p.ty() + an.widthM * an.kind.h * 0.5f
+            val mid = toScreen(floatArrayOf(p.tx(), midY, p.tz())) ?: continue
+            if (mid[0] < w * 0.05f || mid[0] > w * 0.95f || mid[1] < h * 0.05f || mid[1] > h * 0.95f) continue
+            val far = dist(p.tx() - eye.tx(), midY - eye.ty(), p.tz() - eye.tz())
+            // nearer than ever this round, or 10 s since the last one (at most 12 of those)
+            if (!end && far > an.proofNear * 0.85f && (now - an.proofAt < 10_000L || an.proofs >= 12)) continue
+            val pts = corners(an).mapNotNull { toScreen(it) }; if (pts.size < 8) continue
+            val top = (mid[1] - proofH / 2f).toInt().coerceIn(0, h - proofH)
+            val box = intArrayOf((pts.minOf { it[0] } - 4f).toInt().coerceIn(0, w - 1), (pts.minOf { it[1] } - 4f).toInt().coerceIn(top, top + proofH - 1),
+                (pts.maxOf { it[0] } + 4f).toInt().coerceIn(0, w - 1), (pts.maxOf { it[1] } + 4f).toInt().coerceIn(top, top + proofH - 1))
+            val enc = encAt(mid[0] / w * 2f - 1f, 1f - mid[1] / h * 2f)
+            val real = if (enc < 0 || enc and 0x7FFF == 0) "none" else "%.2f m%s".format((enc and 0x7FFF) / 1000f, if (enc and 0x8000 != 0) " (unsure)" else "")
+            an.proofAt = now; if (end) an.proofsEnd++ else { an.proofs++; an.proofNear = min(an.proofNear, far) }
+            return Proof(an, top, box, far, "room's depth there $real · covered %.0f%% · hidden whole %.0f%% · pin ${an.anchor.trackingState}".format(an.cover * 100f, an.hideFade * 100f), end)
+        }
+        return null
+    }
+
+    /** the screen as it is now, full width, from [top] down */
+    private fun grab(top: Int): ByteBuffer {
+        val b = ByteBuffer.allocateDirect(w * proofH * 4).order(ByteOrder.LITTLE_ENDIAN)
+        GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4)
+        GLES20.glReadPixels(0, h - top - proofH, w, proofH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, b)
+        return b
+    }
+
+    private fun keepProof(p: Proof, bare: ByteBuffer, drawn: ByteBuffer) {
+        val pw = w; val ph = proofH; val id = p.an.id; val label = p.an.kind.label
+        proofPen.execute { runCatching {
+            fun pixels(b: ByteBuffer): IntArray {   // bottom row first, R G B A -> top row first, A R G B
+                val src = IntArray(pw * ph); b.position(0); b.asIntBuffer().get(src); val out = IntArray(pw * ph)
+                for (y in 0 until ph) for (x in 0 until pw) { val c = src[(ph - 1 - y) * pw + x]
+                    out[y * pw + x] = (0xFF shl 24) or ((c and 0xFF) shl 16) or (c and 0xFF00) or ((c shr 16) and 0xFF) }
+                return out
+            }
+            val before = pixels(bare); val after = pixels(drawn); var changed = 0; var all = 0
+            val x0 = p.box[0]; val x1 = p.box[2]; val y0 = p.box[1] - p.top; val y1 = p.box[3] - p.top
+            for (y in y0..y1) for (x in x0..x1) { all++
+                val m = before[y * pw + x]; val n = after[y * pw + x]
+                if (abs((m shr 16 and 255) - (n shr 16 and 255)) + abs((m shr 8 and 255) - (n shr 8 and 255)) + abs((m and 255) - (n and 255)) > 24) changed++ }
+            // a box around her place, only on the picture without her
+            val red = 0xFFFF2020.toInt()
+            for (x in x0..x1) { before[y0 * pw + x] = red; before[y1 * pw + x] = red }
+            for (y in y0..y1) { before[y * pw + x0] = red; before[y * pw + x1] = red }
+            val bmp = Bitmap.createBitmap(pw * 2, ph, Bitmap.Config.ARGB_8888)
+            bmp.setPixels(before, 0, pw, 0, 0, pw, ph); bmp.setPixels(after, 0, pw, pw, 0, pw, ph)
+            val dir = File(a.getExternalFilesDir(null) ?: a.filesDir, "proof").apply { mkdirs() }
+            dir.listFiles()?.sortedBy { it.name }?.dropLast(80)?.forEach { it.delete() }
+            val name = java.text.SimpleDateFormat("yyyyMMdd-HHmmss-SSS", java.util.Locale.US).format(java.util.Date()) + "-$id${if (p.end) "-end" else ""}.jpg"
+            File(dir, name).outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }; bmp.recycle()
+            Diary.note("PROOF #$id $label${if (p.end) " (after the end)" else ""}: %.2f m away · $changed of $all pixels drawn at her place · ${p.say} · $name".format(p.far))
+        }.onFailure { Diary.note("proof picture failed: ${it.javaClass.simpleName} ${it.message}") } }
     }
 
     private fun readLight(frame: Frame) {
@@ -1010,7 +1086,9 @@ class HuntGL(private val a: Activity, private val ui: Ui) : GLSurfaceView.Render
         // the cast for this round: a mix, every kind at least once when there is room for it
         // founder Nov 29: "hide always as many different animals before repeating them" -> the whole cast once (shuffled), then again;
         // the ones that need a raised place go first (they have the fewest places), then the floor ones
-        val cast = List((count + KINDS.size - 1) / KINDS.size) { KINDS.shuffled() }.flatten().take(count).sortedByDescending { it.lowM > 0f }
+        val cast = List((count + KINDS.size - 1) / KINDS.size) { KINDS.shuffled() }.flatten().take(count)
+            .let { c -> if (c.any { it.name == PROOF_KEY }) c else c.dropLast(1) + KINDS.first { it.name == PROOF_KEY } }   // 0.9.23 test: Azulita plays every round
+            .sortedByDescending { it.lowM > 0f }
         // founder test 0.9.7, round 1: six of ten found in the first 10 s, right where he stood when the app hid them.
         // Where he stands and looks now is the start: within 1.5 m of him, or in front of him (35 deg either side) within 4 m.
         // At most 2 of 10 (1 of 5) go there, and those score lower; the cap is let go only when nothing else is left.
